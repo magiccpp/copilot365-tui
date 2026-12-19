@@ -465,9 +465,10 @@ class BrowserLoginApp(App[bool]):
             f"{self.attempt.url}\n\n"
             "2. Sign in there. The browser will bounce to a `wrongplace` page — expected.\n\n"
             "3. In that tab: **F12 → Network → Preserve log**, find the request to "
-            f"`{self.attempt.redirect_uri}`, "
-            "right-click → **Copy → Request URL**.\n\n"
-            "4. Paste that full callback URL below and press **Sign in**.\n\n"
+            f"`{self.attempt.redirect_uri}`. The code is in the request **body** (form data), not the URL: "
+            "open the request → **Payload** → copy the `code` value, or right-click → **Copy → Copy as cURL** "
+            "and paste the whole thing below.\n\n"
+            "4. Paste the code (or the full callback URL / curl text) below and press **Sign in**.\n\n"
             "Ctrl+Q cancels.",
             id="login-help",
         )

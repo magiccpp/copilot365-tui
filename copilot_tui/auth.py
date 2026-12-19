@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -526,21 +527,45 @@ def _broker_exchange(
 
 
 def parse_callback_url(callback_url: str, expected_state: str | None = None) -> str:
-    """Extract the auth code from a pasted nativeclient callback URL."""
-    params = parse_qs(urlparse(str(callback_url or "").strip()).query)
+    """Extract the auth code from whatever the user pastes.
+
+    Accepted forms: a callback URL (``?code=…&state=…``), the landingv2
+    form body (``id_token=…&code=…&state=…`` — the code is in the POST
+    body, not the URL), a whole ``curl`` command copied from DevTools
+    (``--data-raw "…code=…"``), or the bare ``code`` value alone.
+    """
+    from urllib.parse import unquote_plus
+
+    text = str(callback_url or "").strip()
+    params = parse_qs(urlparse(text).query) if "://" in text else {}
+    if not params.get("code"):
+        # Form body / curl text: find code=… (and state=…) anywhere in it.
+        m = re.search(r"[?&]code=([^&\s\"']+)", text) or re.search(r"(?:^|&)code=([^&\s\"']+)", text)
+        if m:
+            params = {"code": [unquote_plus(m.group(1).rstrip('^"'))]}
+            sm = re.search(r"[?&]state=([^&\s\"']+)", text) or re.search(r"(?:^|&)state=([^&\s\"']+)", text)
+            if sm:
+                params["state"] = [unquote_plus(sm.group(1).rstrip('^"'))]
     error = _clean_text((params.get("error") or [""])[0])
     if error:
         desc = _clean_text((params.get("error_description") or [""])[0]).split(" Trace ID:")[0]
         raise AuthError(f"Microsoft sign-in failed ({error}{': ' + desc[:240] if desc else ''}).")
-    if expected_state and (params.get("state") or [""])[0] != expected_state:
-        raise AuthError("The pasted callback URL does not match this login attempt (state mismatch). Start 'copilot-tui login --browser' again.")
+    state = (params.get("state") or [""])[0]
+    if expected_state and state and state != expected_state:
+        raise AuthError("The pasted callback does not match this login attempt (state mismatch). Start 'copilot-tui login --browser' again.")
     code = _clean_text((params.get("code") or [""])[0])
-    if not code:
-        raise AuthError(
-            "No auth code found in that URL. Paste the full callback request URL "
-            "from DevTools -> Network (Preserve log) for this attempt's redirect URI."
-        )
-    return code
+    if code:
+        return code
+    # Bare code value pasted on its own (single token, no separators).
+    bare = text.strip('^"\'` ')
+    if bare and " " not in bare and "\n" not in bare and "=" not in bare and "://" not in bare and "/" not in bare and len(bare) >= 30:
+        return unquote_plus(bare)
+    raise AuthError(
+        "No auth code found. For nativeclient paste the full callback URL; for "
+        "landingv2 the code is in the POST form data — copy the 'code' value "
+        "(DevTools -> Network -> landingv2 request -> Payload) or paste the "
+        "whole Copy-as-cURL text into this field."
+    )
 
 
 def _complete_shell_browser_login(

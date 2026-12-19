@@ -161,6 +161,20 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(data["refresh_token"], "shell-rt")
         self.assertIn("sydney/v2/.default", data["scope"])
 
+    def test_parse_callback_accepts_form_body_curl_and_bare_code(self):
+        # landingv2 form body: code is in the POST data, not the URL
+        body = "id_token=eyJ.fake.sig&code=M.C508_fake_long_code_value%5Ewith%21symbols-xyz&state=st-1"
+        self.assertEqual(parse_callback_url(body, "st-1"), "M.C508_fake_long_code_value^with!symbols-xyz")
+        # Whole curl command as copied from DevTools on Windows (^ escapes)
+        curl = 'curl --url ^"https://copilot.cloud.microsoft/landingv2^" ^\n  --data-raw ^"id_token=eyJ.fake.sig&code=M.C508_fake_long_code_value%5Ewith%21symbols-xyz&state=st-1^" ^\n  -H ^"content-type: application/x-www-form-urlencoded^"'
+        self.assertEqual(parse_callback_url(curl, "st-1"), "M.C508_fake_long_code_value^with!symbols-xyz")
+        # Bare code value alone
+        self.assertEqual(parse_callback_url("M.C508_fake_long_code_value%5Ewith%21symbols-xyz"), "M.C508_fake_long_code_value^with!symbols-xyz")
+        with self.assertRaises(AuthError):
+            parse_callback_url(body, "wrong-state")
+        with self.assertRaises(AuthError):
+            parse_callback_url("https://copilot.cloud.microsoft/landingv2")
+
     def test_browser_login_work_pkce_attempt(self):
         attempt = begin_browser_login("work")
         self.assertIn("client_id=c0ab8ce9-e9a0-42e7-b064-33d422df41f1", attempt.url)

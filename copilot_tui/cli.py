@@ -53,11 +53,12 @@ def _login_browser(args: argparse.Namespace, profile: str) -> int:
     _print("")
     _print("  STEP 2  Sign in there. The browser will bounce through a landing/nativeclient page — that is expected.")
     _print("  STEP 3  In that browser tab: F12 -> Network -> Preserve log, find the request")
-    _print(f"          to '{attempt.redirect_uri}', right-click -> Copy -> Request URL.")
-    _print("  STEP 4  Paste that full callback URL below.")
+    _print(f"          to '{attempt.redirect_uri}'. The code is in the POST form data, not the URL:")
+    _print("          open the request -> Payload -> copy the 'code' value, or right-click -> Copy -> Copy as cURL.")
+    _print("  STEP 4  Paste the code value, the full callback URL, or the whole curl text below.")
     _print("")
     try:
-        callback = input("Paste callback URL: ").strip()
+        callback = input("Paste code / callback URL / curl text: ").strip()
     except EOFError as exc:
         raise AuthError("No callback URL was provided.") from exc
     if not callback:
