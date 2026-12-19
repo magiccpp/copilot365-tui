@@ -1,6 +1,7 @@
 """Textual TUI for Microsoft 365 Copilot."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -9,9 +10,9 @@ from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
-from textual.widgets import Button, Markdown, Static, TextArea
+from textual.widgets import Button, Input, Markdown, Static, TextArea
 
-from .auth import AuthManager
+from .auth import AuthManager, begin_browser_login, complete_browser_login
 from .client import stream_turn
 from .errors import AuthError, CopilotError
 from .protocol import Conversation
@@ -355,3 +356,116 @@ class CopilotTuiApp(App[None]):
             input_widget.focus()
             self._update_topbar()
             await self._refresh_transcript(force=True)
+
+
+BROWSER_LOGIN_CSS = """
+Screen {
+    background: #0b1220;
+    color: #e2e8f0;
+}
+#login-title {
+    height: 1;
+    padding: 0 1;
+    background: #1e293b;
+    color: #93c5fd;
+}
+#login-help {
+    height: 1fr;
+    padding: 1 2;
+}
+#callback {
+    height: 3;
+    margin: 0 1;
+}
+#login-send {
+    width: 14;
+    margin: 0 1 1 1;
+}
+#login-status {
+    height: 3;
+    padding: 0 1;
+    color: #fca5a5;
+}
+"""
+
+
+class BrowserLoginApp(App[bool]):
+    """Browser sign-in inside the TUI, mimicking m365.cloud.microsoft/chat.
+
+    Shows the Copilot web client's authorize URL (auth-code + PKCE). The
+    user opens it in any browser where they are signed in, then pastes the
+    transient ``nativeclient`` callback URL (DevTools -> Network ->
+    Preserve log -> Copy Request URL) into the input. On success the app
+    exits with ``True`` and tokens are stored by ``complete_browser_login``.
+    This is the reliable path for personal/family accounts, whose
+    device-code consent Microsoft refuses for first-party bootstraps.
+    """
+
+    TITLE = "Copilot 365 — browser sign-in"
+    CSS = BROWSER_LOGIN_CSS
+    BINDINGS = [Binding("ctrl+q", "quit_login", "Quit")]
+
+    def __init__(self, profile: str = "personal"):
+        super().__init__()
+        self.profile = profile
+        self.attempt = begin_browser_login()
+        self._busy = False
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text(" Copilot 365 — browser sign-in", style="bold #93c5fd"), id="login-title")
+        yield Markdown(
+            "1. Open this URL in Chrome (any device/browser where you are signed in):\n\n"
+            f"{self.attempt.url}\n\n"
+            "2. Sign in there. The browser will bounce to a `wrongplace` page — expected.\n\n"
+            "3. In that tab: **F12 → Network → Preserve log**, find the request to "
+            "`login.microsoftonline.com/common/oauth2/nativeclient`, "
+            "right-click → **Copy → Request URL**.\n\n"
+            "4. Paste that full nativeclient URL below and press **Sign in**.\n\n"
+            "Ctrl+Q cancels.",
+            id="login-help",
+        )
+        yield Static(Text(""), id="login-status")
+        yield Input(placeholder="Paste nativeclient callback URL…", id="callback")
+        yield Button("Sign in", id="login-send", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#callback", Input).focus()
+
+    def action_quit_login(self) -> None:
+        self.exit(False)
+
+    @on(Input.Submitted, "#callback")
+    async def _callback_submitted(self, event: events.Input.Submitted) -> None:
+        event.stop()
+        await self._submit()
+
+    @on(Button.Pressed, "#login-send")
+    async def _send_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        await self._submit()
+
+    async def _submit(self) -> None:
+        if self._busy:
+            return
+        callback = self.query_one("#callback", Input).value.strip()
+        status = self.query_one("#login-status", Static)
+        if not callback:
+            status.update(Text("Paste the nativeclient callback URL first."))
+            return
+        self._busy = True
+        status.update(Text("Signing in…"))
+        self.run_worker(self._exchange(callback), group="login", exclusive=True)
+
+    async def _exchange(self, callback: str) -> None:
+        status = self.query_one("#login-status", Static)
+        try:
+            await asyncio.to_thread(complete_browser_login, callback, self.attempt, self.profile)
+        except AuthError as exc:
+            self._busy = False
+            status.update(Text(f"Sign-in failed: {exc}"))
+            return
+        except Exception as exc:
+            self._busy = False
+            status.update(Text(f"Unexpected error ({type(exc).__name__}). Check the callback URL and retry."))
+            return
+        self.exit(True)

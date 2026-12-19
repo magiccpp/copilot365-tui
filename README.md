@@ -58,6 +58,24 @@ ln -s "$PWD/.venv/bin/copilot-tui" ~/.local/bin/copilot-tui
 
 Dependencies: `textual>=8,<9`, `websockets>=15,<18`, `requests>=2.31`. Testing on the test host used Textual 8.2.8 and websockets 17.4.
 
+## Login for personal/family accounts: browser flow inside the TUI
+
+Device-code login for personal accounts is blocked at Microsoft's browser
+consent step for the first-party bootstrap apps tried so far
+(`invalid_request`: not pre-authorized for personal accounts), so use the
+browser flow instead — it mimics https://m365.cloud.microsoft/chat
+(auth-code + PKCE against the Copilot web client):
+
+```bash
+copilot-tui run --browser --tier personal   # or: copilot-tui login --profile personal --browser
+```
+
+The TUI shows the authorize URL. Open it in Chrome where you are signed in
+with the family account, sign in, then copy the transient
+`nativeclient` request URL (DevTools → Network → Preserve log → Copy
+Request URL) and paste it into the TUI's sign-in field. Tokens are then
+stored exactly like device-code logins.
+
 ## Login (device code on another computer)
 
 ```bash

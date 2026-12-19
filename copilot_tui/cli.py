@@ -257,16 +257,26 @@ def _local_time_zone() -> tuple[str, int]:
 
 def _run_tui(args: argparse.Namespace) -> int:
     manager = AuthManager()
-    if manager.load() is None:
+    browser = getattr(args, "browser", False)
+    if browser or manager.load() is None:
         if not sys.stdin.isatty():
-            raise AuthError("Not signed in. Run 'copilot-tui login' first.")
-        _print("No saved Copilot session. Starting device login first…", err=True)
-        class _LoginArgs:
-            profile = None
-            bootstrap = None
-        code = _login(_LoginArgs())  # type: ignore[arg-type]
-        if code != 0:
-            return code
+            raise AuthError("Not signed in. Run 'copilot-tui login --browser --profile personal' first.")
+        from .app import BrowserLoginApp  # imported lazily so 'login' does not need Textual to start
+
+        if browser:
+            profile = args.tier if getattr(args, "tier", "auto") != "auto" else _choose_profile()
+            if not BrowserLoginApp(profile).run():
+                _print("Browser sign-in cancelled or failed. No tokens were saved.", err=True)
+                return 130
+        else:
+            _print("No saved Copilot session. Starting device login first…", err=True)
+            class _LoginArgs:
+                profile = None
+                bootstrap = None
+                browser = False
+            code = _login(_LoginArgs())  # type: ignore[arg-type]
+            if code != 0:
+                return code
     token, record = manager.get_access_token()
     tier = args.tier if args.tier != "auto" else (record.get("profile") or "work")
     from .app import CopilotTuiApp  # imported lazily so 'login' does not need Textual to start
@@ -308,6 +318,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="Launch the Textual TUI (same as no subcommand)")
     run.add_argument("--tier", choices=["auto", "work", "personal"], default="auto", help="Override detected account mode")
+    run.add_argument("--browser", action="store_true", help="Sign in with the browser PKCE flow inside the TUI before launching (recommended for personal/family accounts); replaces any saved session")
     run.set_defaults(func=_run_tui)
 
     return parser
