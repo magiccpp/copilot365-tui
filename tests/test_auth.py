@@ -155,6 +155,8 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(first_data["client_id"], "4765445b-32c6-49b0-83e6-1d93765276ca")
         self.assertEqual(first_data["grant_type"], "authorization_code")
         self.assertEqual(first_data["code"], "auth-code-1")
+        self.assertIn(CONSUMER_TENANT, first_url)
+        self.assertNotIn("redirect_uri", first_data)
         url, data = session.requests[-1]
         self.assertIn("brk_client_id=4765445b-32c6-49b0-83e6-1d93765276ca", url)
         self.assertEqual(data["client_id"], "c0ab8ce9-e9a0-42e7-b064-33d422df41f1")

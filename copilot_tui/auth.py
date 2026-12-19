@@ -576,14 +576,20 @@ def _complete_shell_browser_login(
     home: Path | str | None,
 ) -> dict[str, Any]:
     """Shell-client code exchange, then broker redemption for a Sydney token."""
+    # SPA client-type: the /common endpoint demands a client_secret
+    # (AADSTS70002) even with Origin; the tenant endpoint with an Origin
+    # header is the request MSAL.js makes. redirect_uri is omitted, as
+    # MSAL.js omits it. (Live-verified via browser capture; note the
+    # landing page also exchanges the code itself, so a manually pasted
+    # code races it — capture-based provisioning avoids the race.)
+    tenant_url = f"https://login.microsoftonline.com/{CONSUMER_TENANT}/oauth2/v2.0/token"
     try:
-        status, body = _post_json(s, TOKEN_URL, {
+        status, body = _post_json(s, tenant_url, {
             "client_id": SHELL_CLIENT_ID,
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": attempt.redirect_uri,
             "scope": attempt.scope,
-        })
+        }, headers={"Origin": "https://m365.cloud.microsoft", "Referer": "https://m365.cloud.microsoft/"})
     except requests.RequestException as exc:
         raise AuthError(f"Could not reach Microsoft sign-in ({type(exc).__name__}). Check the network and retry.") from exc
     shell_rt = str(body.get("refresh_token") or "")
