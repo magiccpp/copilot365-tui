@@ -93,6 +93,18 @@ JWE, so the stored account also keeps the consumer `chathub_tid` used in
 the Chathub path (`oid@chathub_tid`). Choosing *Personal* in the
 device-code prompt prints a notice pointing here instead.
 
+**Session lifetime (personal).** The Sydney access token is valid ~8 hours
+and is refreshed transparently (broker exchange, 5-minute lead). The
+refresh token, however, is issued to an SPA client, and Microsoft caps
+SPA refresh tokens at **24 hours** (refresh chains inherit the original
+deadline — see Entra "Refresh tokens in the Microsoft identity
+platform"). Expect an interactive re-login roughly once a day for a
+personal session; work-account device-code refresh tokens are public
+clients (90 days). Verified: a silent `prompt=none` authorize in the
+browser profile that already holds the Microsoft SSO session yields a
+fresh code with no user interaction, so re-login can be automated
+without pasting while that browser profile stays signed in.
+
 ## Login (device code on another computer)
 
 ```bash
