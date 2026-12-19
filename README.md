@@ -84,8 +84,10 @@ terminals/tmux configurations), and a fallback copy saved to
 `auth-url.txt` in the state directory (terminal mouse selection does not
 work inside a Textual app). Sign in there with the family account, then
 paste into the TUI's sign-in field any of: the `code` value from the
-`landingv2` request's form data (DevTools → Network → Payload — the code
-is in the POST body, not the URL), the whole Copy-as-cURL text, or a full
+`landingv2` request's form data (DevTools → Network → click the request
+→ **Payload** tab in the right-hand details pane — the code is in the
+POST body, not the URL), the whole Copy-as-cURL text (right-click →
+Copy → Copy as cURL (cmd)), or a full
 callback URL. Personal Sydney tokens are opaque
 JWE, so the stored account also keeps the consumer `chathub_tid` used in
 the Chathub path (`oid@chathub_tid`). Choosing *Personal* in the

@@ -52,9 +52,10 @@ def _login_browser(args: argparse.Namespace, profile: str) -> int:
         pass
     _print("")
     _print("  STEP 2  Sign in there. The browser will bounce through a landing/nativeclient page — that is expected.")
-    _print("  STEP 3  In that browser tab: F12 -> Network -> Preserve log, find the request")
+    _print("  STEP 3  In that browser tab: F12 -> Network -> Preserve log, find and click the request")
     _print(f"          to '{attempt.redirect_uri}'. The code is in the POST form data, not the URL:")
-    _print("          open the request -> Payload -> copy the 'code' value, or right-click -> Copy -> Copy as cURL.")
+    _print("          in the details pane on the right open the Payload tab and copy the 'code' value,")
+    _print("          or right-click the request -> Copy -> Copy as cURL (cmd) and paste the whole text.")
     _print("  STEP 4  Paste the code value, the full callback URL, or the whole curl text below.")
     _print("")
     try:
