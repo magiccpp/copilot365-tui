@@ -107,7 +107,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(data["refresh_token"], "foci-rt")
         self.assertIn("substrate.office.com/sydney/M365Chat.Read", data["scope"])
 
-    def test_device_login_personal_uses_azure_cli_bootstrap(self):
+    def test_device_login_personal_uses_office_graph_bootstrap(self):
         focus_id = jwt({"name": "Personal User", "preferred_username": "person@example.com", "tid": CONSUMER_TENANT})
         copilot_access = jwt({"oid": OID, "tid": CONSUMER_TENANT, "name": "Personal User", "preferred_username": "person@example.com"})
         session = FakeSession([
@@ -118,11 +118,11 @@ class AuthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             record = device_login("personal", home=td, session=session, sleep=lambda _s: None)
             self.assertEqual(record["profile"], "personal")
-            self.assertEqual(record["bootstrap"], "azure-cli")
+            self.assertEqual(record["bootstrap"], "office-graph")
             self.assertEqual(record["account"]["email"], "person@example.com")
-        self.assertEqual(session.requests[0][1]["client_id"], "04b07795-8ddb-461a-bbee-02f9e1bf7b46")
+        self.assertEqual(session.requests[0][1]["client_id"], "d3590ed6-52b3-4102-aeff-aad2292ab01c")
         self.assertIn("graph.microsoft.com/User.Read", session.requests[0][1]["scope"])
-        self.assertEqual(session.requests[1][1]["client_id"], "04b07795-8ddb-461a-bbee-02f9e1bf7b46")
+        self.assertEqual(session.requests[1][1]["client_id"], "d3590ed6-52b3-4102-aeff-aad2292ab01c")
 
     def test_missing_refresh_token_reports_clear_error(self):
         session = FakeSession([

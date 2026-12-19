@@ -40,7 +40,7 @@ Findings from testing on the test host with the personal Outlook account:
 
 1. Copilot scopes on the Office client from the `organizations` authority are rejected for a personal account.
 2. Using the `common` authority with the Office client and **only** `openid profile offline_access` let the personal account sign in, but Microsoft returned **no refresh token** (`granted scopes: openid profile`). That is not enough to mint a Copilot token.
-3. A third attempt was started: use the **Microsoft Azure CLI public client** with `common` + `https://graph.microsoft.com/User.Read` to obtain a FOCI refresh token, then redeem it at the Copilot web client (`c0ab8ce9-e9a0-42e7-b064-33d422df41f1`) for the Sydney chat scopes. The code is implemented (`login --profile personal` selects the `azure-cli` bootstrap), but the browser approval had not completed before work stopped.
+3. A third attempt used the **Microsoft Azure CLI public client** with `common` + `https://graph.microsoft.com/User.Read`. Live result (2026-12-19, personal Outlook account): the browser consent step failed with `invalid_request` — “The application is a first party application, the user does not have consent, and users are not permitted to consent to first party applications… should obtain pre-authorization for the resource server.” Azure CLI ↔ Graph `User.Read` is not pre-authorized for personal accounts. Additionally, Microsoft removed Azure CLI and Azure PowerShell from the FOCI family in February 2026, so that bootstrap could no longer exchange for a Copilot token even if a refresh token were issued. The personal default is now the **Microsoft Office public client** (`office-graph` bootstrap: same client, `common` + Graph `User.Read`) with **Visual Studio Code** (`--bootstrap vscode`) as an alternative FOCI member; both issue device codes, but browser approval/consent for a personal account is still to be confirmed live.
 
 Personal-account Copilot is the consumer surface: no organization Work IQ, no tenant data, and feature/licence availability is whatever the personal Microsoft account is entitled to. **Treat `--profile personal` as experimental until the third flow is confirmed.**
 
@@ -80,7 +80,7 @@ Enter this device code:
 
 Complete Microsoft sign-in/MFA there, then return to the waiting terminal. On success the CLI prints the signed-in account, mode (work vs personal), and stores tokens privately. Never commit or share `tokens.json`.
 
-`login` without `--profile` asks interactively which account type to use. For scripts, pass `--profile` and `--bootstrap office|azure-cli` explicitly.
+`login` without `--profile` asks interactively which account type to use. For scripts, pass `--profile` and `--bootstrap office|office-graph|vscode|azure-cli` explicitly.
 
 ## Use
 
@@ -115,7 +115,7 @@ This is the unconventional part, and it relies on undocumented Microsoft token-f
 3. The returned family refresh token is redeemed at the **Copilot web public client** (`c0ab8ce9-e9a0-42e7-b064-33d422df41f1`) for the Sydney chat scopes, yielding an access token with the same `appid` as the Copilot browser session.
 4. The access token is sent only to `substrate.office.com` in the Chathub WebSocket URL. It is never printed or logged by this code. The refresh token is stored locally with mode 0600 and rotated on refresh.
 
-For a personal account the first step uses the **Azure CLI** public client (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`) with `common` + Microsoft Graph `User.Read`, then the same Copilot web exchange. This was not yet confirmed live (see status above).
+For a personal account the first step uses the **Microsoft Office** public client (`office-graph`) with `common` + Microsoft Graph `User.Read`, then the same Copilot web exchange; the VS Code public client (`--bootstrap vscode`) is an alternative FOCI member for the same scope. The previous Azure CLI bootstrap is dead twice over: its Graph consent is not pre-authorized for personal accounts (live `invalid_request` above) and Microsoft removed Azure CLI from FOCI in February 2026. Still not confirmed live (see status above).
 
 This is **not** the official Work IQ CLI/MCP server and does not require an app registration or tenant admin approval in the tested work tenant. It also is not a supported Microsoft API. Your organization's policies still apply.
 
@@ -169,6 +169,6 @@ pyproject.toml
 ## Known gaps / next steps if work resumes
 
 1. ~~Fix the TUI live-turn `InvalidRequest`~~ — done and verified live on the test host (see status table). `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE` override the defaults.
-2. Complete or revise the personal-account Azure CLI FOCI bootstrap with the personal account; confirm the returned Copilot access token works against the consumer profile, or document that consumer device-code login is not reachable this way. (Needs the personal account's browser approval; not testable from the the test host work session.)
+2. Confirm the revised personal-account bootstrap (`office-graph`, fallback `vscode`) live with the personal Outlook account: browser consent without the first-party pre-authorization error, a family refresh token issued, and the Copilot exchange + consumer ChatHub turn working — or document that consumer device-code login is not reachable this way. (Needs the personal account's browser approval; not testable from the the test host work session without it.)
 3. ~~Live-test a second turn using the returned `Conversation` object~~ — done, verified live on the test host. Remaining: a naturally expired token refresh.
 4. ~~Multiline composer and `/copy` (OSC 52)~~ — implemented and pilot-tested headlessly (not yet live-verified with a real account). UI allowances still not implemented: file/image attachments, model picker, feedback buttons.

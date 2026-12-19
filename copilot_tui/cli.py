@@ -45,7 +45,7 @@ def _login(args: argparse.Namespace) -> int:
     _print("Microsoft 365 Copilot — device login")
     _print("The browser is opened on another computer or phone. Nothing needs to run on the test host except this CLI.")
     if profile == "personal":
-        _print("Personal account path: Microsoft Azure CLI (FOCI) -> Copilot web token.")
+        _print(f"Personal account path: {boot.label} (FOCI) -> Copilot web token.")
     else:
         _print("Work/school path: Microsoft Office public client -> Copilot web token.")
     _print("")

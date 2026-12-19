@@ -5,9 +5,14 @@ Authentication uses only public, first-party Microsoft OAuth clients:
 * Work/school: the Microsoft Office public client can start a device-code flow
   for the Copilot (Sydney) resource and returns a FOCI refresh token.
 * Personal Microsoft accounts: the Office FOCI client refuses the Copilot
-  scopes on MSA, and a bare sign-in returns no refresh token. The Microsoft
-  Azure CLI public client (also FOCI, and MSA-enabled) first gets a refresh
-  token for Microsoft Graph User.Read.
+  scopes on MSA, and a bare sign-in returns no refresh token. The personal
+  bootstrap therefore uses the Office client (still a FOCI member) with
+  Microsoft Graph User.Read to obtain a family refresh token; Visual Studio
+  Code is an alternative FOCI member requesting the same scope. The Azure
+  CLI client was removed from the FOCI family by Microsoft in February
+  2026, and Azure CLI -> Graph User.Read is not pre-authorized for personal
+  accounts (browser consent fails with invalid_request), so the old
+  azure-cli bootstrap is kept only for explicit experimentation.
 
 That refresh token is then redeemed by the Copilot web public client for the
 Copilot chat scopes. The resulting access token carries the same first-party
@@ -58,11 +63,23 @@ BOOTSTRAPS: dict[str, Bootstrap] = {
         scope=M365_SCOPES,
         label="Microsoft Office",
     ),
+    "office-graph": Bootstrap(
+        key="office-graph",
+        client_id="d3590ed6-52b3-4102-aeff-aad2292ab01c",
+        scope="openid profile offline_access https://graph.microsoft.com/User.Read",
+        label="Microsoft Office",
+    ),
+    "vscode": Bootstrap(
+        key="vscode",
+        client_id="aebc6443-996d-45c2-90f0-388ff96faa56",
+        scope="openid profile offline_access https://graph.microsoft.com/User.Read",
+        label="Visual Studio Code",
+    ),
     "azure-cli": Bootstrap(
         key="azure-cli",
         client_id="04b07795-8ddb-461a-bbee-02f9e1bf7b46",
         scope="openid profile offline_access https://graph.microsoft.com/User.Read",
-        label="Microsoft Azure CLI",
+        label="Microsoft Azure CLI (no longer FOCI)",
     ),
 }
 
@@ -76,7 +93,7 @@ def bootstrap_for(profile: str, override: str | None = None) -> Bootstrap:
             raise AuthError(f"Unknown bootstrap '{override}'. Choose: {', '.join(BOOTSTRAPS)}.")
         return BOOTSTRAPS[override]
     if profile == "personal":
-        return BOOTSTRAPS["azure-cli"]
+        return BOOTSTRAPS["office-graph"]
     if profile == "work":
         return BOOTSTRAPS["office"]
     raise AuthError("Account profile must be 'work' or 'personal'.")
@@ -307,7 +324,7 @@ def device_login(
         raise AuthError(
             "Microsoft approved the sign-in but did not return a refresh token"
             + (f" (granted scopes: {granted})" if granted else "")
-            + ". For a work/school account try --bootstrap office; for a personal account try --bootstrap azure-cli."
+            + ". For a work/school account try --bootstrap office; for a personal account try --bootstrap vscode."
         )
 
     if on_status:
