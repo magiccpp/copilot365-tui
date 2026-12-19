@@ -170,7 +170,7 @@ def _history_list(args: argparse.Namespace) -> int:
         _print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     if not chats:
-        _print("No saved chats found in your Copilot account. (TUI temporary chats are not saved.)")
+        _print("No saved chats found in your Copilot account. (TUI chats are kept on this computer, not in the account.)")
         return 0
     _print(f"Saved Copilot chats in your account ({len(chats)}):")
     for index, chat in enumerate(chats, start=1):
@@ -243,7 +243,7 @@ def _status(args: argparse.Namespace) -> int:
     _print(f"Bootstrap used: {status.get('bootstrap')}")
     _print(f"Access token expires in: {remaining // 60} min (auto-refreshed on use)")
     _print(f"Token store: {status.get('store')} (mode 0600)")
-    _print("Chat history: temporary (disableMemory) — prompts do not appear in Copilot recent chats")
+    _print("Chat history: temporary in the account (disableMemory); TUI chats are kept on this computer under chats/ in the state folder")
     return 0
 
 
@@ -364,6 +364,11 @@ def _local_time_zone() -> tuple[str, int]:
 
 
 def _run_tui(args: argparse.Namespace) -> int:
+    resume = None
+    if getattr(args, "resume", None):
+        from . import chatstore
+
+        resume = chatstore.load_chat(args.resume)  # unknown id: error before anything starts
     manager = AuthManager()
     browser = getattr(args, "browser", False)
     if browser or manager.load() is None:
@@ -387,10 +392,12 @@ def _run_tui(args: argparse.Namespace) -> int:
                 return code
     token, record = manager.get_access_token()
     tier = args.tier if args.tier != "auto" else (record.get("profile") or "work")
+    if resume is not None and not resume.tier:
+        resume.tier = tier
     from .app import CopilotTuiApp  # imported lazily so 'login' does not need Textual to start
 
     tz_name, tz_offset = _local_time_zone()
-    app = CopilotTuiApp(manager, tier, locale=_locale_tag(), time_zone=tz_name, time_zone_offset=tz_offset)
+    app = CopilotTuiApp(manager, tier, locale=_locale_tag(), time_zone=tz_name, time_zone_offset=tz_offset, resume=resume)
     app.run()
     return 0
 
@@ -441,6 +448,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="Launch the Textual TUI (same as no subcommand)")
     run.add_argument("--tier", choices=["auto", "work", "personal"], default="auto", help="Override detected account mode")
     run.add_argument("--browser", action="store_true", help="Sign in with the browser PKCE flow inside the TUI before launching (recommended for personal/family accounts); replaces any saved session")
+    run.add_argument("--resume", metavar="CONVERSATION_ID", help="Reopen a chat stored on this computer (<state>/chats/<id>.jsonl) and continue it")
     run.set_defaults(func=_run_tui)
 
     return parser

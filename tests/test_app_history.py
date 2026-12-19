@@ -135,9 +135,18 @@ class ChatsPickerTests(unittest.TestCase):
                     await pilot.press("i")
                     await pilot.pause(0.2)
                     self.assertIs(app.focused, box)
-                    await pilot.press("escape")
+                    self.assertEqual(box.vim.mode, "insert")
+                    await pilot.press("escape")  # insert -> normal, stays in the prompt
+                    await pilot.pause(0.2)
+                    self.assertIs(app.focused, box)
+                    self.assertEqual(box.vim.mode, "normal")
+                    await pilot.press("escape")  # normal-mode Esc returns to the transcript
                     await pilot.pause(0.2)
                     self.assertIs(app.focused, transcript)
+                    await pilot.press("i")
+                    await pilot.pause(0.2)
+                    self.assertIs(app.focused, box)
+                    self.assertEqual(box.vim.mode, "insert")
             finally:
                 app_module.account_history.list_chats = orig_list
                 app_module.account_history.fetch_conversation = orig_fetch

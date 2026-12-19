@@ -135,6 +135,7 @@ Complete Microsoft sign-in/MFA there, then return to the waiting terminal. On su
 copilot-tui                 # launch the TUI (runs device login first if needed)
 copilot-tui ask "Reply with exactly: HELLO"
 copilot-tui ask --json "What is 2+2?"
+copilot-tui run --resume <conversationId>   # reopen a chat stored on this computer
 copilot-tui status
 copilot-tui logout
 copilot-tui chats list [--json] [--limit N]    # saved chats from the Copilot account
@@ -145,7 +146,8 @@ TUI keys and commands:
 
 - Enter — send the prompt
 - Shift+Enter (or Ctrl+J) — insert a newline in the prompt
-- Ctrl+N — start a new temporary conversation
+- Esc — Vim normal mode in the prompt box (see below); `/vim` toggles Vim keys, `COPILOT_TUI_VIM=0` starts with them off
+- Ctrl+N — start a new conversation
 - Ctrl+Q — quit
 - `/new` — clear current conversation and start fresh
 - `/chats` — open an interactive picker of saved chats from the Copilot account; move with ↑/↓, Enter opens read-only, Esc cancels
@@ -156,7 +158,53 @@ TUI keys and commands:
 - `/help` — commands
 - `/quit` / `/exit` — leave
 
-TUI replies are temporary (`disableMemory=1` in the ChatHub URL), matching the community protocol implementation; prompts should not appear in Copilot's recent chat list. `copilot-tui ask` is also temporary and one-shot. Account saved chats (from the normal web/app client) are listed/read via `/chats`, `/open`, and `copilot-tui chats ...`:
+### Local chat store and `run --resume`
+
+TUI chats stay temporary in the Copilot account (`disableMemory=1`), but each
+one is kept on this computer as `<state>/chats/<conversationId>.jsonl`, where
+`<state>` is `$COPILOT_TUI_HOME`, else `$XDG_STATE_HOME/copilot-tui`, else
+`~/.local/state/copilot-tui` (folder mode `0700`, files `0600`). One JSON
+object per line, appended as the chat goes on:
+
+```json
+{"type": "chat", "conversationId": "…", "sessionId": "…", "tier": "work", "created": "2026-12-19T10:00:00Z"}
+{"type": "message", "role": "user", "text": "When is the board meeting?", "time": "2026-12-19T10:00:05Z"}
+{"type": "message", "role": "assistant", "text": "On **Tuesday**.", "time": "2026-12-19T10:00:09Z"}
+```
+
+- Nothing is written until the first prompt is sent. The prompt is written when
+  it is sent, the reply when it is complete (final markdown text).
+- The file name and the `chat` line keep the id the chat started with. If the
+  chat later runs under other ids, a `{"type": "wire", "conversationId", "sessionId", "turns"}`
+  line records them for resuming. Readers should ignore line types they do not know.
+- `/new` (Ctrl+N) starts another file with the next prompt. `copilot-tui ask` is not stored.
+- Other tools may read these files (agentdeck lists them); delete a file to forget a chat.
+
+`copilot-tui run --resume <conversationId>` shows the saved messages and
+continues that chat with the same conversation and session ids
+(`isStartOfSession=false`). Verified live on a personal account: after
+quitting and resuming, Copilot still answered from the earlier turns. If
+Copilot rejects the first resumed turn, the TUI says so and goes on as a new
+chat in the same file (Copilot then does not remember the earlier messages).
+How long Copilot keeps a temporary conversation is not known. An id with no
+file is an error with exit status 1.
+
+### Vim keys in the prompt box
+
+The prompt box is a modal editor. It starts in insert mode; the hint line
+shows the mode (`-- INSERT --`, `-- NORMAL --`, `-- VISUAL --`) and any
+pending command. Enter sends the prompt from any mode.
+
+- Modes: `Esc` normal, `i a I A o O` insert, `v` visual, `V` visual line
+- Motions (with counts): `h j k l`, `0 ^ $`, `w b e W B E`, `gg G`, `f F t T` + char, `; ,`, `%`
+- Operators: `d c y` + motion or text object, `dd cc yy`, `D C Y`, `x X s S`, `r`, `~`, `J`, `p P`
+- Text objects: `iw aw iW aW`, `i" a" i' a'`, `i( a( ib`, `i[ a[`, `i{ a{ iB`, `i< a<`
+- `u` undo, `Ctrl+R` redo, `.` repeat the last change
+- While a saved chat is open, `Esc` in normal mode moves to the transcript (`j/k` scroll); `i` returns to the prompt in insert mode
+
+Not implemented: named registers, macros, marks, `/` search, ex commands.
+
+TUI replies are temporary in the account (`disableMemory=1` in the ChatHub URL), matching the community protocol implementation; prompts should not appear in Copilot's recent chat list (they are kept locally, see above). `copilot-tui ask` is also temporary and one-shot. Account saved chats (from the normal web/app client) are listed/read via `/chats`, `/open`, and `copilot-tui chats ...`:
 
 - `GET https://substrate.office.com/m365Copilot/GetChats?request=<json>&variants=<flags>` paginated with `syncState`; `GET https://substrate.office.com/m365Copilot/GetConversation?request=<json>` for one chat's messages.
 - Auth: the existing Sydney token in the `Authorization: Bearer` header plus account headers `x-anchormailbox: Oid:<oid>@<tid>`, `x-routingparameter-sessionkey: <oid>`, `x-clientrequestid`, `x-scenario`. The scenario must match the tier: personal `OfficeWebPaidConsumerCopilot` (verified live), work `officeweb` with `OfficeWebIncludedCopilot` fallback on 403. No extra login or scope is needed.
@@ -196,7 +244,7 @@ cd ~/copilot365-tui
 python -m unittest discover -s tests -v
 ```
 
-**28 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`, `test_app_history.py`, `test_history.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
+**49 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`, `test_app_history.py`, `test_history.py`, `test_vim.py`, `test_composer_vim.py`, `test_chatstore.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
 
 ## Repository layout
 
@@ -207,6 +255,8 @@ copilot_tui/
   client.py     async websocket turn streaming and error sanitisation
   history.py    saved account chats (Substrate GetChats/GetConversation)
   app.py        Textual TUI
+  vim.py        modal (Vim-style) editing engine for the prompt box
+  chatstore.py  local chat files (chats/<conversationId>.jsonl) and run --resume
   cli.py        login/status/logout/ask/run/chats commands
   errors.py     safe user-facing exceptions
 tests/
@@ -223,7 +273,7 @@ pyproject.toml
 - **Do not commit `tokens.json`.** It grants ongoing access to the signed-in account. Default path: `~/.local/state/copilot-tui/tokens.json`; override state directory with `COPILOT_TUI_HOME`.
 - Tokens, device codes, and credential-bearing WebSocket URLs are not printed in CLI output. Transport exceptions are deliberately reduced to generic messages so a URL containing `access_token` cannot leak through an error string.
 - `logout` removes the local token file; revoke the session from Microsoft if needed.
-- `disableMemory=1` makes chats temporary on the backend path used here, but terminal scrollback and shell history may still contain prompts.
+- `disableMemory=1` makes chats temporary on the backend path used here, but prompts and replies are stored in plain text in the local chat files, and terminal scrollback and shell history may still contain prompts.
 - FOCI refresh-token portability is undocumented behavior and may be changed or restricted by Microsoft. This repository is a research/experimental tool, not production software.
 
 ## Known gaps / next steps if work resumes
