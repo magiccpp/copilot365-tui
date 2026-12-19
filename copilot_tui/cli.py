@@ -1,0 +1,278 @@
+"""Command-line entry points for Copilot 365 TUI."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import time
+from typing import Any
+
+from .auth import BOOTSTRAPS, PROFILES, AuthManager, bootstrap_for, device_login
+from .errors import AuthError, CopilotTuiError
+from .client import stream_turn
+
+VERSION = "0.1.0"
+
+
+def _print(text: str = "", *, err: bool = False) -> None:
+    print(text, file=sys.stderr if err else sys.stdout, flush=True)
+
+
+def _choose_profile() -> str:
+    if not sys.stdin.isatty():
+        raise AuthError("Choose an account type explicitly: 'copilot-tui login --profile work' or '--profile personal'.")
+    _print("Which Microsoft account do you want to use?")
+    _print("  1) Work or school account  (Microsoft 365 Copilot for work, includes Work IQ)")
+    _print("  2) Personal Microsoft account  (consumer Copilot; your Outlook/Hotmail account)")
+    while True:
+        try:
+            choice = input("Selection [1]: ").strip() or "1"
+        except EOFError as exc:
+            raise AuthError("No selection was made.") from exc
+        if choice in ("1", "work", "w"):
+            return "work"
+        if choice in ("2", "personal", "p"):
+            return "personal"
+        _print("Please enter 1 or 2.", err=True)
+
+
+def _login(args: argparse.Namespace) -> int:
+    profile = args.profile or _choose_profile()
+    boot = bootstrap_for(profile, args.bootstrap)
+    _print("")
+    _print("Microsoft 365 Copilot — device login")
+    _print("The browser is opened on another computer or phone. Nothing needs to run on the test host except this CLI.")
+    if profile == "personal":
+        _print("Personal account path: Microsoft Azure CLI (FOCI) -> Copilot web token.")
+    else:
+        _print("Work/school path: Microsoft Office public client -> Copilot web token.")
+    _print("")
+
+    def on_code(info: dict[str, Any], bootstrap: Any) -> None:
+        minutes = max(1, int(info.get("expires_in") or 900) // 60)
+        _print("=" * 68)
+        _print("  STEP 1  Open this URL in a browser on ANY computer or phone:")
+        _print(f"          {info['verification_uri']}")
+        _print("")
+        _print("  STEP 2  Enter this device code:")
+        _print(f"          {info['user_code']}")
+        _print("")
+        _print(f"  Sign-in app shown by Microsoft: {bootstrap.label} ({bootstrap.key})")
+        _print(f"  Code expires in about {minutes} minutes. This terminal waits for approval.")
+        complete = info.get("verification_uri_complete")
+        if complete and complete != info["verification_uri"]:
+            _print(f"  (Direct link with code: {complete})")
+        _print("=" * 68)
+        _print("", )
+
+    def on_status(message: str) -> None:
+        _print(f"… {message}")
+
+    try:
+        record = device_login(profile, bootstrap=args.bootstrap, on_code=on_code, on_status=on_status)
+    except KeyboardInterrupt:
+        _print("\nLogin cancelled. No tokens were saved.", err=True)
+        return 130
+
+    account = record.get("account") or {}
+    actual = record.get("profile") or profile
+    _print("")
+    _print(f"Signed in as {account.get('name') or 'Microsoft account'}" + (f" <{account.get('email')}>" if account.get("email") else "") + ".")
+    _print(f"Copilot mode: {'Work / school (Work IQ)' if actual == 'work' else 'Personal Microsoft account (consumer Copilot)'}")
+    if actual != profile:
+        _print(f"Note: requested profile was {profile}, but Microsoft's token identifies this as {actual}; using {actual}.", err=True)
+    _print("Tokens saved to the private local store. Start the TUI with: copilot-tui")
+    return 0
+
+
+def _status(args: argparse.Namespace) -> int:
+    manager = AuthManager()
+    status = manager.status()
+    if args.json:
+        _print(json.dumps(status, indent=2, ensure_ascii=False))
+        return 0 if status.get("loggedIn") else 3
+    if not status.get("loggedIn"):
+        _print("Not signed in. Run: copilot-tui login")
+        return 3
+    remaining = int(status.get("expiresInSeconds") or 0)
+    profile_label = "Work / school (Work IQ)" if status.get("profile") == "work" else "Personal Microsoft account"
+    _print(f"Account: {status.get('account')} <{status.get('email')}>")
+    _print(f"Mode: {profile_label}")
+    _print(f"Bootstrap used: {status.get('bootstrap')}")
+    _print(f"Access token expires in: {remaining // 60} min (auto-refreshed on use)")
+    _print(f"Token store: {status.get('store')} (mode 0600)")
+    _print("Chat history: temporary (disableMemory) — prompts do not appear in Copilot recent chats")
+    return 0
+
+
+def _logout(args: argparse.Namespace) -> int:
+    manager = AuthManager()
+    existed = manager.logout()
+    _print("Signed out locally. Saved Copilot tokens were removed." if existed else "Already signed out; no token file existed.")
+    return 0
+
+
+def _read_prompt(positionals: list[str]) -> str:
+    wants_stdin = "-" in positionals
+    words = [p for p in positionals if p != "-"]
+    prompt = " ".join(words)
+    if wants_stdin or (not prompt and not sys.stdin.isatty()):
+        stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
+        prompt = "\n".join(x for x in (prompt.rstrip(), stdin_text.strip()) if x)
+    prompt = prompt.replace("\r\n", "\n").strip()
+    if not prompt:
+        raise CopilotTuiError("No prompt provided. Pass it in quotes or pipe text to 'copilot-tui ask -'.")
+    return prompt
+
+
+async def _run_ask(args: argparse.Namespace, prompt: str) -> int:
+    manager = AuthManager()
+    token, record = manager.get_access_token()
+    tier = args.tier if args.tier != "auto" else (record.get("profile") or "work")
+    printed = ""
+    state: dict[str, Any] = {"answer": ""}
+
+    def on_update(answer: str) -> None:
+        nonlocal printed
+        state["answer"] = answer
+        if args.json:
+            return
+        if answer.startswith(printed):
+            sys.stdout.write(answer[len(printed):])
+            sys.stdout.flush()
+            printed = answer
+        elif not printed.startswith(answer):
+            # Rewrite/non-monotonic update: show the complete current answer.
+            sys.stdout.write("\n" + answer)
+            sys.stdout.flush()
+            printed = answer
+
+    result = await stream_turn(token, prompt, tier, None, on_update=on_update, timeout_seconds=args.timeout)
+    if args.json:
+        _print(json.dumps({
+            "text": result.text,
+            "conversationId": result.conversation.conversation_id,
+            "tier": tier,
+            "turns": result.conversation.turns,
+        }, ensure_ascii=False, indent=2))
+    else:
+        if not printed:
+            sys.stdout.write(result.text)
+        elif result.text != printed:
+            if result.text.startswith(printed):
+                sys.stdout.write(result.text[len(printed):])
+            else:
+                sys.stdout.write("\n" + result.text)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    return 0
+
+
+def _ask(args: argparse.Namespace) -> int:
+    prompt = _read_prompt(args.prompt)
+    return asyncio.run(_run_ask(args, prompt))
+
+
+def _locale_tag() -> str:
+    value = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en_US.UTF-8").split(".")[0]
+    return value.replace("_", "-").lower() if value and value not in ("C", "POSIX") else "en-us"
+
+
+def _local_time_zone() -> tuple[str, int]:
+    try:
+        is_dst = time.daylight and time.localtime().tm_isdst > 0
+        name = time.tzname[1 if is_dst else 0]
+        tm = time.localtime()
+        offset_minutes = int(getattr(tm, "tm_gmtoff", 0)) // 60 if hasattr(tm, "tm_gmtoff") else -time.timezone // 60
+        return name or "UTC", offset_minutes
+    except Exception:
+        return "UTC", 0
+
+
+def _run_tui(args: argparse.Namespace) -> int:
+    manager = AuthManager()
+    if manager.load() is None:
+        if not sys.stdin.isatty():
+            raise AuthError("Not signed in. Run 'copilot-tui login' first.")
+        _print("No saved Copilot session. Starting device login first…", err=True)
+        class _LoginArgs:
+            profile = None
+            bootstrap = None
+        code = _login(_LoginArgs())  # type: ignore[arg-type]
+        if code != 0:
+            return code
+    token, record = manager.get_access_token()
+    tier = args.tier if args.tier != "auto" else (record.get("profile") or "work")
+    from .app import CopilotTuiApp  # imported lazily so 'login' does not need Textual to start
+
+    tz_name, tz_offset = _local_time_zone()
+    app = CopilotTuiApp(manager, tier, locale=_locale_tag(), time_zone=tz_name, time_zone_offset=tz_offset)
+    app.run()
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="copilot-tui",
+        description="Unofficial Linux TUI for Microsoft 365 Copilot with Microsoft device-code login.",
+        epilog="First run: copilot-tui login --profile work   (or --profile personal). Then run: copilot-tui",
+    )
+    parser.add_argument("--version", action="version", version=f"copilot-tui {VERSION}")
+    sub = parser.add_subparsers(dest="command")
+
+    login = sub.add_parser("login", help="Sign in using a Microsoft device code")
+    login.add_argument("--profile", choices=PROFILES, help="work (Microsoft 365 Copilot for work) or personal (consumer Microsoft account)")
+    login.add_argument("--bootstrap", choices=list(BOOTSTRAPS), help="Override the first-party OAuth bootstrap client")
+    login.set_defaults(func=_login)
+
+    status = sub.add_parser("status", help="Show the signed-in account and token status")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=_status)
+
+    logout = sub.add_parser("logout", help="Remove saved Copilot tokens")
+    logout.set_defaults(func=_logout)
+
+    ask = sub.add_parser("ask", help="One-shot non-interactive prompt (streams the answer to stdout)")
+    ask.add_argument("prompt", nargs="*")
+    ask.add_argument("--timeout", type=float, default=240.0, help="Reply timeout in seconds (default: 240)")
+    ask.add_argument("--tier", choices=["auto", "work", "personal"], default="auto", help="Override detected account mode")
+    ask.add_argument("--json", action="store_true", help="Print final result as JSON instead of streaming text")
+    ask.set_defaults(func=_ask)
+
+    run = sub.add_parser("run", help="Launch the Textual TUI (same as no subcommand)")
+    run.add_argument("--tier", choices=["auto", "work", "personal"], default="auto", help="Override detected account mode")
+    run.set_defaults(func=_run_tui)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        args = parser.parse_args(["run", *(argv or [])])
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        _print("\nCancelled.", err=True)
+        return 130
+    except CopilotTuiError as exc:
+        _print(f"copilot-tui: {exc}", err=True)
+        return int(getattr(exc, "exit_code", 1))
+    except Exception as exc:
+        _print(f"copilot-tui: unexpected error ({type(exc).__name__}).", err=True)
+        if os.environ.get("COPILOT_TUI_DEBUG"):
+            import traceback
+            traceback.print_exc()
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

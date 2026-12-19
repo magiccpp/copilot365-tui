@@ -1,0 +1,307 @@
+"""Textual TUI for Microsoft 365 Copilot."""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from rich.text import Text
+from textual import on
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal
+from textual.widgets import Button, Input, Markdown, Static
+
+from .auth import AuthManager
+from .client import stream_turn
+from .errors import AuthError, CopilotError
+from .protocol import Conversation
+
+CSS = """
+Screen {
+    background: #0b1220;
+    color: #e2e8f0;
+}
+#topbar {
+    height: 1;
+    padding: 0 1;
+    background: #1e293b;
+    color: #93c5fd;
+}
+#transcript {
+    height: 1fr;
+    padding: 0 2;
+    background: #0b1220;
+    scrollbar-size: 1 1;
+}
+#composer {
+    height: 3;
+    padding: 0 1;
+    background: #0f172a;
+}
+#prompt {
+    width: 1fr;
+}
+#send {
+    width: 10;
+    margin-left: 1;
+}
+#hint {
+    height: 1;
+    padding: 0 1;
+    background: #0f172a;
+    color: #94a3b8;
+}
+"""
+
+HELP_TEXT = (
+    "Commands: /new starts a fresh temporary chat; /status shows the signed-in account, "
+    "session expiry, and current chat id; /help shows this help; /quit or /exit leaves. "
+    "Ctrl+N = new chat, Ctrl+Q = quit. Enter sends a message."
+)
+
+
+class CopilotTuiApp(App[None]):
+    TITLE = "Copilot 365 TUI"
+    SUB_TITLE = "Microsoft 365 Copilot in your terminal"
+    BINDINGS = [
+        Binding("ctrl+n", "new_chat", "New chat"),
+        Binding("ctrl+q", "quit_app", "Quit"),
+    ]
+
+    def __init__(
+        self,
+        auth: AuthManager,
+        tier: str,
+        locale: str = "en-us",
+        time_zone: str = "UTC",
+        time_zone_offset: int = 0,
+    ):
+        super().__init__()
+        self.auth = auth
+        self.tier = tier
+        self.locale = locale
+        self.time_zone = time_zone
+        self.time_zone_offset = time_zone_offset
+        self.conversation: Conversation | None = None
+        self.turns: list[dict[str, Any]] = []
+        self.system_messages: list[str] = []
+        self._busy = False
+        self._last_render = 0.0
+
+    # ---------- layout ----------
+    def _tier_label(self) -> str:
+        return "Work / school · Work IQ" if self.tier == "work" else "Personal Microsoft account"
+
+    def _welcome_markdown(self) -> str:
+        status = self.auth.status()
+        name = status.get("account") or "Microsoft account"
+        email = status.get("email") or ""
+        who = f"**{name}**" + (f" · {email}" if email else "")
+        return (
+            "# Microsoft 365 Copilot\n\n"
+            f"{who}  \n{self._tier_label()}\n\n"
+            "Type a message below and press **Enter**.  \n"
+            "This TUI uses temporary Copilot chats (`disableMemory`) so prompts do not appear in your recent chat history.\n\n"
+            "`/help` shows commands.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
+        )
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text(""), id="topbar")
+        yield Markdown(self._welcome_markdown(), id="transcript")
+        with Horizontal(id="composer"):
+            yield Input(placeholder="Ask Copilot…", id="prompt")
+            yield Button("Send", id="send", variant="primary")
+        yield Static(Text("Enter send  ·  Ctrl+N new chat  ·  Ctrl+Q quit  ·  /help commands"), id="hint")
+
+    def on_mount(self) -> None:
+        self._update_topbar()
+        self.query_one("#prompt", Input).focus()
+
+    # ---------- rendering ----------
+    def _update_topbar(self) -> None:
+        status = self.auth.status()
+        account = status.get("account") or "Microsoft account"
+        conv = self.conversation.conversation_id[:8] if self.conversation else "new"
+        activity = "thinking…" if self._busy else "ready"
+        text = f" Copilot 365  ·  {account}  ·  {self._tier_label()}  ·  chat {conv}  ·  {activity}"
+        self.query_one("#topbar", Static).update(Text(text, style="bold #93c5fd"))
+
+    def _render_transcript(self) -> str:
+        chunks: list[str] = [self._welcome_markdown()]
+        if self.system_messages:
+            chunks.append("---")
+            for message in self.system_messages:
+                quoted = "\n".join(f"> {line}" for line in message.splitlines()) if message else ">"
+                chunks.append(quoted)
+        for turn in self.turns:
+            chunks.append("---")
+            user = str(turn.get("user") or "").strip()
+            chunks.append("### You\n\n" + user.replace("\n", "  \n"))
+            answer = str(turn.get("answer") or "")
+            status = str(turn.get("status") or "")
+            if answer:
+                chunks.append("### Copilot\n\n" + answer)
+            if status:
+                status_lines = "\n".join(f"> {line}" for line in status.splitlines()) if status else ">"
+                chunks.append(status_lines)
+        return "\n\n".join(chunks)
+
+    async def _refresh_transcript(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._last_render < 0.08:
+            return
+        self._last_render = now
+        widget = self.query_one("#transcript", Markdown)
+        try:
+            await widget.update(self._render_transcript())
+        except Exception:
+            # A rendering error must never crash the current network worker.
+            return
+        try:
+            widget.scroll_end(animate=False)
+        except Exception:
+            pass
+
+    def _add_system(self, message: str) -> None:
+        self.system_messages.append(message)
+
+    # ---------- input ----------
+    @on(Input.Submitted, "#prompt")
+    async def _input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        await self._consume_input()
+
+    @on(Button.Pressed, "#send")
+    async def _send_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        await self._consume_input()
+
+    async def _consume_input(self) -> None:
+        input_widget = self.query_one("#prompt", Input)
+        value = input_widget.value.strip()
+        if not value or self._busy:
+            return
+        input_widget.value = ""
+        if value.startswith("/"):
+            await self._handle_command(value)
+            return
+        await self._begin_turn(value)
+
+    async def _handle_command(self, raw: str) -> None:
+        parts = raw[1:].split(maxsplit=1)
+        command = parts[0].lower() if parts else ""
+        if command in ("quit", "exit"):
+            self.exit()
+            return
+        if command == "new":
+            self._reset_conversation()
+            self._add_system("Started a new temporary conversation.")
+            await self._refresh_transcript(force=True)
+            self._update_topbar()
+            return
+        if command == "help":
+            self._add_system(HELP_TEXT)
+            await self._refresh_transcript(force=True)
+            return
+        if command == "status":
+            status = self.auth.status()
+            remaining = int(status.get("expiresInSeconds") or 0)
+            minutes = max(0, remaining // 60)
+            conv = self.conversation.conversation_id if self.conversation else "none yet"
+            self._add_system(
+                f"Account: {status.get('account') or 'unknown'} <{status.get('email') or 'unknown'}>  \n"
+                f"Type: {self._tier_label()}  \n"
+                f"Session token: expires in {minutes} min (auto-refresh on use)  \n"
+                f"Token store: {status.get('store')}  \n"
+                f"Conversation: {conv}  \n"
+                f"History: temporary / disableMemory"
+            )
+            await self._refresh_transcript(force=True)
+            return
+        if command in ("login", "logout"):
+            self._add_system(f"Use `copilot-tui {'login' if command == 'login' else 'logout'}` from your shell after quitting the TUI with Ctrl+Q.")
+            await self._refresh_transcript(force=True)
+            return
+        self.notify(f"Unknown command /{command}. Type /help.", title="Copilot 365", severity="warning")
+        self.query_one("#prompt", Input).focus()
+
+    def _reset_conversation(self) -> None:
+        self.conversation = None
+        self.turns = []
+
+    def action_new_chat(self) -> None:
+        if self._busy:
+            self.notify("Wait for the current reply to finish before starting a new chat.", title="Copilot 365")
+            return
+        self._reset_conversation()
+        self.system_messages = []
+        self._add_system("Started a new temporary conversation.")
+        self.run_worker(self._refresh_after_reset(), group="ui", exclusive=False)
+        self._update_topbar()
+        self.query_one("#prompt", Input).focus()
+
+    async def _refresh_after_reset(self) -> None:
+        await self._refresh_transcript(force=True)
+
+    def action_quit_app(self) -> None:
+        self.exit()
+
+    # ---------- turn ----------
+    async def _begin_turn(self, text: str) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        turn: dict[str, Any] = {"user": text, "answer": "", "status": "Thinking…"}
+        self.turns.append(turn)
+        input_widget = self.query_one("#prompt", Input)
+        button = self.query_one("#send", Button)
+        input_widget.disabled = True
+        button.disabled = True
+        self._update_topbar()
+        await self._refresh_transcript(force=True)
+        self.run_worker(self._run_turn(turn), group="turn", exclusive=True)
+
+    async def _run_turn(self, turn: dict[str, Any]) -> None:
+        async def on_update(answer: str) -> None:
+            turn["answer"] = answer
+            if answer:
+                turn["status"] = ""
+            await self._refresh_transcript()
+
+        async def on_progress(progress: str) -> None:
+            if not turn.get("answer"):
+                turn["status"] = progress
+                await self._refresh_transcript()
+
+        try:
+            access_token, record = self.auth.get_access_token()
+            result = await stream_turn(
+                access_token,
+                str(turn["user"]),
+                self.tier,
+                self.conversation,
+                on_update=on_update,
+                on_progress=on_progress,
+                locale=self.locale,
+                time_zone=self.time_zone,
+                time_zone_offset=self.time_zone_offset,
+            )
+            self.conversation = result.conversation
+            turn["answer"] = result.text
+            turn["status"] = ""
+        except AuthError as exc:
+            turn["status"] = f"Sign-in error: {exc} Run `copilot-tui login` in your terminal, then restart the TUI."
+        except CopilotError as exc:
+            turn["status"] = f"Error: {exc}"
+        except Exception as exc:
+            # Keep raw transport details (which can contain credential-bearing URLs) out of the UI.
+            turn["status"] = f"Unexpected error ({type(exc).__name__}). Check the terminal or retry."
+        finally:
+            self._busy = False
+            input_widget = self.query_one("#prompt", Input)
+            button = self.query_one("#send", Button)
+            input_widget.disabled = False
+            button.disabled = False
+            input_widget.focus()
+            self._update_topbar()
+            await self._refresh_transcript(force=True)

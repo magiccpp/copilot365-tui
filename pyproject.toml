@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "copilot365-tui"
+version = "0.1.0"
+description = "Unofficial Linux TUI for Microsoft 365 Copilot with Microsoft device-code login"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = [
+  "textual>=8.0,<9",
+  "websockets>=15,<18",
+  "requests>=2.31",
+]
+
+[project.scripts]
+copilot-tui = "copilot_tui.cli:main"
+c365-tui = "copilot_tui.cli:main"
+copilot365-tui = "copilot_tui.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["copilot_tui*"]

@@ -1,0 +1,161 @@
+import base64
+import json
+import os
+import stat
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from copilot_tui.auth import (
+    AuthManager,
+    CONSUMER_TENANT,
+    account_from_claims,
+    decode_jwt_unverified,
+    detect_profile,
+    device_login,
+    load_tokens,
+    save_tokens,
+    token_store_path,
+)
+from copilot_tui.errors import AuthError, AuthExpiredError
+
+OID = "11111111-1111-1111-1111-111111111111"
+TID = "22222222-2222-4222-8222-222222222222"
+
+
+def jwt(claims):
+    def enc(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+    return f"{enc({'alg': 'none'})}.{enc(claims)}.sig"
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status_code = status
+        self._body = body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def post(self, url, data=None, timeout=None, headers=None):
+        self.requests.append((url, dict(data or {})))
+        if not self.responses:
+            raise AssertionError("unexpected HTTP request")
+        return self.responses.pop(0)
+
+
+class AuthTests(unittest.TestCase):
+    def test_jwt_and_identity(self):
+        work_token = jwt({"oid": OID, "tid": TID, "preferred_username": "a@example.com", "name": "A Person"})
+        claims = decode_jwt_unverified(work_token)
+        self.assertEqual(detect_profile(claims), "work")
+        ident = account_from_claims(claims)
+        self.assertEqual(ident["email"], "a@example.com")
+        self.assertEqual(ident["name"], "A Person")
+        self.assertEqual(detect_profile({"tid": CONSUMER_TENANT}), "personal")
+        self.assertEqual(detect_profile({}, "personal"), "personal")
+        self.assertEqual(decode_jwt_unverified("opaque"), {})
+        msa = account_from_claims({"name": "Person", "unique_name": "live.com#person@example.com"})
+        self.assertEqual(msa["email"], "person@example.com")
+
+    def test_token_store_roundtrip_and_permissions(self):
+        with tempfile.TemporaryDirectory() as td:
+            record = {"refresh_token": "r", "access_token": "a", "expires_at": int(time.time()) + 5000, "profile": "work", "account": {"name": "Test"}}
+            path = save_tokens(record, td)
+            self.assertEqual(load_tokens(td), record)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(Path(td).stat().st_mode), 0o700)
+
+    def test_device_login_work_flow(self):
+        focus_access = jwt({"oid": OID, "tid": TID, "name": "Test User", "upn": "test@example.com"})
+        focus_id = jwt({"name": "Test User", "preferred_username": "test@example.com", "tid": TID})
+        copilot_access = jwt({"oid": OID, "tid": TID, "name": "Test User", "preferred_username": "test@example.com", "exp": int(time.time()) + 4000})
+        session = FakeSession([
+            FakeResponse(200, {"device_code": "device-secret-1", "user_code": "ABCD-1234", "verification_uri": "https://login.microsoft.com/device", "expires_in": 900, "interval": 1}),
+            FakeResponse(400, {"error": "authorization_pending"}),
+            FakeResponse(200, {"access_token": focus_access, "refresh_token": "foci-rt", "id_token": focus_id, "expires_in": 4000, "scope": "openid profile"}),
+            FakeResponse(200, {"access_token": copilot_access, "refresh_token": "copilot-rt", "expires_in": 4000}),
+        ])
+        seen = {}
+        with tempfile.TemporaryDirectory() as td:
+            record = device_login(
+                "work", home=td, session=session, sleep=lambda _s: None,
+                on_code=lambda info, boot: seen.update(info=info, boot=boot.key),
+            )
+            self.assertEqual(seen["info"]["user_code"], "ABCD-1234")
+            self.assertEqual(seen["boot"], "office")
+            self.assertEqual(record["profile"], "work")
+            self.assertEqual(record["refresh_token"], "copilot-rt")
+            self.assertEqual(record["account"]["email"], "test@example.com")
+            self.assertEqual(record["bootstrap"], "office")
+            self.assertEqual(load_tokens(td)["refresh_token"], "copilot-rt")
+        self.assertEqual(len(session.requests), 4)
+        # The Copilot redemption must use the web client and the Sydney scopes.
+        url, data = session.requests[-1]
+        self.assertIn("oauth2/v2.0/token", url)
+        self.assertEqual(data["client_id"], "c0ab8ce9-e9a0-42e7-b064-33d422df41f1")
+        self.assertEqual(data["grant_type"], "refresh_token")
+        self.assertEqual(data["refresh_token"], "foci-rt")
+        self.assertIn("substrate.office.com/sydney/M365Chat.Read", data["scope"])
+
+    def test_device_login_personal_uses_azure_cli_bootstrap(self):
+        focus_id = jwt({"name": "Personal User", "preferred_username": "person@example.com", "tid": CONSUMER_TENANT})
+        copilot_access = jwt({"oid": OID, "tid": CONSUMER_TENANT, "name": "Personal User", "preferred_username": "person@example.com"})
+        session = FakeSession([
+            FakeResponse(200, {"device_code": "device-secret-2", "user_code": "PERSONAL", "verification_uri": "https://login.microsoft.com/device", "expires_in": 900, "interval": 1}),
+            FakeResponse(200, {"access_token": jwt({"tid": CONSUMER_TENANT}), "refresh_token": "foci-personal-rt", "id_token": focus_id, "expires_in": 3600}),
+            FakeResponse(200, {"access_token": copilot_access, "refresh_token": "copilot-personal-rt", "expires_in": 3600}),
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            record = device_login("personal", home=td, session=session, sleep=lambda _s: None)
+            self.assertEqual(record["profile"], "personal")
+            self.assertEqual(record["bootstrap"], "azure-cli")
+            self.assertEqual(record["account"]["email"], "person@example.com")
+        self.assertEqual(session.requests[0][1]["client_id"], "04b07795-8ddb-461a-bbee-02f9e1bf7b46")
+        self.assertIn("graph.microsoft.com/User.Read", session.requests[0][1]["scope"])
+        self.assertEqual(session.requests[1][1]["client_id"], "04b07795-8ddb-461a-bbee-02f9e1bf7b46")
+
+    def test_missing_refresh_token_reports_clear_error(self):
+        session = FakeSession([
+            FakeResponse(200, {"device_code": "device-secret-3", "user_code": "X", "verification_uri": "u", "expires_in": 900, "interval": 1}),
+            FakeResponse(200, {"access_token": "opaque", "id_token": "id", "scope": "openid profile"}),
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(AuthError) as caught:
+                device_login("personal", home=td, session=session, sleep=lambda _s: None)
+            self.assertIn("did not return a refresh token", str(caught.exception))
+
+    def test_refresh_rotates_and_persists(self):
+        with tempfile.TemporaryDirectory() as td:
+            old = {"refresh_token": "old", "access_token": "old-access", "expires_at": int(time.time()) - 10, "profile": "work", "account": {"name": "T", "email": "t@example.com"}}
+            save_tokens(old, td)
+            new_access = jwt({"oid": OID, "tid": TID, "exp": int(time.time()) + 3600})
+            session = FakeSession([FakeResponse(200, {"access_token": new_access, "refresh_token": "rotated", "expires_in": 3600})])
+            manager = AuthManager(home=td, session=session)
+            token, record = manager.get_access_token()
+            self.assertEqual(token, new_access)
+            self.assertEqual(record["refresh_token"], "rotated")
+            self.assertEqual(load_tokens(td)["refresh_token"], "rotated")
+            self.assertEqual(manager.status()["profile"], "work")
+
+    def test_invalid_grant_becomes_expired_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            save_tokens({"refresh_token": "dead", "access_token": "x", "expires_at": 0, "profile": "work", "account": {}}, td)
+            manager = AuthManager(home=td, session=FakeSession([FakeResponse(400, {"error": "invalid_grant"})]))
+            with self.assertRaises(AuthExpiredError):
+                manager.get_access_token()
+            self.assertTrue(manager.logout())
+            self.assertFalse(token_store_path(td).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
