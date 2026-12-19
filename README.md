@@ -3,7 +3,7 @@
 An unofficial Linux terminal UI for **Microsoft 365 Copilot**, with **Microsoft device-code login** so the browser can be opened on another computer or phone. No browser, Entra app registration, or tenant-admin consent is needed on the Linux host. The client talks to Microsoft's Copilot ChatHub WebSocket directly and streams the reply into a Textual TUI.
 
 > **Project status: work in progress / experimental, published as-is.**
-> The device-code work-account login, the native streaming client, the the test host command-line path, and — after fixing its locale/timezone derivation — a live turn from inside the TUI (plus a continuation second turn) were verified live on the test host. See [Current verification status](#current-verification-status). Personal-account device login through this bridge is implemented but **not yet verified end-to-end**.
+> The device-code work-account login, the native streaming client, the command-line path, and — after fixing its locale/timezone derivation — a live turn from inside the TUI (plus a continuation second turn) were verified live on the test host. See [Current verification status](#current-verification-status). Personal-account device login through this bridge is implemented but **not yet verified end-to-end**.
 
 ## What works
 
@@ -20,8 +20,8 @@ Stopped at the user's request. This is the exact handoff state:
 
 | Area | Status |
 | --- | --- |
-| the test host SSH access (`ssh the test host`) | Works. Ubuntu 24.04, Python 3.12, Chrome 152 present. |
-| Work-account device login | **Verified live.** Code approved in a browser on another computer; the test host polled the token, exchanged the FOCI refresh token for a Copilot web token, and saved it with mode 0600. |
+| Test host | Ubuntu 24.04, Python 3.12, Chrome 152 (reference environment). |
+| Work-account device login | **Verified live.** Code approved in a browser on another computer; the host polled the token, exchanged the FOCI refresh token for a Copilot web token, and saved it with mode 0600. |
 | Native ChatHub — plain answer | **Verified live.** Sent a prompt over `wss://substrate.office.com/m365Copilot/Chathub/...`; saw progress, streamed text, `isLastUpdate`, and a successful `type:2` final frame. |
 | Native ChatHub — work context | **Verified live.** A work-context question returned the expected answer, confirming that the work/enterprise invocation settings (`agent=work`, `licenseType=Premium`, enterprise option sets) reach organization grounding. |
 | `copilot-tui ask` CLI | **Verified live on the test host.** Streamed answer and JSON output worked. |
@@ -46,7 +46,7 @@ Personal-account Copilot is the consumer surface: no organization Work IQ, no te
 
 ## Install
 
-Requirements: Linux with Python 3.11+ and outbound HTTPS/WSS to Microsoft. `the test host` has Python 3.12 and `uv`.
+Requirements: Linux with Python 3.11+ and outbound HTTPS/WSS to Microsoft. The reference test host used Python 3.12 and `uv`.
 
 ```bash
 cd ~/copilot365-tui
@@ -56,7 +56,7 @@ uv pip install --python .venv/bin/python -e .
 ln -s "$PWD/.venv/bin/copilot-tui" ~/.local/bin/copilot-tui
 ```
 
-Dependencies: `textual>=8,<9`, `websockets>=15,<18`, `requests>=2.31`. Testing on the test host used Textual 8.2.8 and websockets 17.4.
+Dependencies: `textual>=8,<9`, `websockets>=15,<18`, `requests>=2.31`. Reference testing used Textual 8.2.8 and websockets 17.4.
 
 ## Login for personal/family accounts: browser flow inside the TUI
 
@@ -139,7 +139,7 @@ TUI replies are temporary (`disableMemory=1` in the ChatHub URL), matching the c
 This is the unconventional part, and it relies on undocumented Microsoft token-family behavior (FOCI = Family of Client IDs):
 
 1. `login --profile work` starts a normal OAuth 2.0 **device authorization grant** with Microsoft's first-party **Office** public client on the `common` authority, requesting the Copilot/Sydney scopes.
-2. Microsoft's browser page asks the user to approve the code. the test host polls the token endpoint.
+2. Microsoft's browser page asks the user to approve the code. The host polls the token endpoint.
 3. The returned family refresh token is redeemed at the **Copilot web public client** for the Sydney chat scopes, yielding an access token with the same `appid` as the Copilot browser session. (The public-client IDs used here are identifiers for Microsoft's first-party apps, not secrets — public clients have no client secret; see `copilot_tui/auth.py`.)
 4. The access token is sent only to `substrate.office.com` in the Chathub WebSocket URL. It is never printed or logged by this code. The refresh token is stored locally with mode 0600 and rotated on refresh.
 
@@ -159,7 +159,7 @@ The implementation is in `copilot_tui/protocol.py` and `copilot_tui/client.py`:
 - The final type-2 frame reports `Success`/error and confirms `conversationId`; type-6 keepalives are answered.
 - Enterprise/work and personal profiles use different URL parameters and option sets.
 
-Protocol constants and shape are based on community Reverse Engineering, including OmniRoute issue #10718 and the `copilot_image_gen_mcp` notes; the implementation here was written for Python and independently tested against the live service on the test host.
+Protocol constants and shape are based on community Reverse Engineering, including OmniRoute issue #10718 and the `copilot_image_gen_mcp` notes; the implementation here was written for Python and independently tested against the live service.
 
 ## Tests
 
@@ -168,7 +168,7 @@ cd ~/copilot365-tui
 python -m unittest discover -s tests -v
 ```
 
-At stop on the test host: **13 tests passed** (`test_auth.py` 7, `test_protocol.py` 6). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
+**18 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
 
 ## Repository layout
 

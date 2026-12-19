@@ -75,7 +75,7 @@ def _login(args: argparse.Namespace) -> int:
     boot = bootstrap_for(profile, args.bootstrap)
     _print("")
     _print("Microsoft 365 Copilot — device login")
-    _print("The browser is opened on another computer or phone. Nothing needs to run on the test host except this CLI.")
+    _print("The browser is opened on another computer or phone. Nothing needs to run on this host except this CLI.")
     if profile == "personal":
         _print(f"Personal account path: {boot.label} (FOCI) -> Copilot web token.")
     else:
@@ -216,7 +216,7 @@ def _ask(args: argparse.Namespace) -> int:
 
 def _locale_tag() -> str:
     # System LANG is not trusted here: the verified live path used "en-us",
-    # while deriving the locale from LANG (e.g. sv-SE on the test host) is one of the
+    # while deriving the locale from LANG (e.g. sv-SE) is one of the
     # two suspects for the TUI's InvalidRequest. Override with
     # COPILOT_TUI_LOCALE if you know ChatHub accepts your locale.
     return normalize_locale(os.environ.get("COPILOT_TUI_LOCALE") or "en-us")

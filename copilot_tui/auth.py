@@ -320,7 +320,7 @@ def device_login(
     try:
         status, data = _post_json(s, DEVICE_CODE_URL, {"client_id": boot.client_id, "scope": boot.scope})
     except requests.RequestException as exc:
-        raise AuthError(f"Could not reach Microsoft sign-in ({type(exc).__name__}). Check the test host's network and retry.") from exc
+        raise AuthError(f"Could not reach Microsoft sign-in ({type(exc).__name__}). Check the network and retry.") from exc
     if status != 200 or not data.get("device_code"):
         raise AuthError(_oauth_error(data, "Microsoft could not start device login"))
     info = _public_device_info(data)

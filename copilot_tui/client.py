@@ -253,7 +253,7 @@ async def stream_turn(
     except ConnectionClosed as exc:
         raise CopilotConnectionError("Copilot closed the connection before completing the reply. Try again.") from exc
     except (OSError, asyncio.TimeoutError) as exc:
-        raise CopilotConnectionError("Could not reach Copilot (network error or timeout). Check the test host's network and retry.") from exc
+        raise CopilotConnectionError("Could not reach Copilot (network error or timeout). Check the network and retry.") from exc
     except WebSocketException as exc:
         raise CopilotConnectionError(f"Copilot WebSocket error ({type(exc).__name__}). Try again.") from exc
     except asyncio.CancelledError:
