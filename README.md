@@ -3,7 +3,7 @@
 An unofficial Linux terminal UI for **Microsoft 365 Copilot**, with **Microsoft device-code login** so the browser can be opened on another computer or phone. No browser, Entra app registration, or tenant-admin consent is needed on the Linux host. The client talks to Microsoft's Copilot ChatHub WebSocket directly and streams the reply into a Textual TUI.
 
 > **Project status: work in progress / experimental, published as-is.**
-> The device-code work-account login, the native streaming client, and the the test host command-line path were verified live. The TUI launches and accepts input on the test host, but a live turn started from inside the TUI hit `InvalidRequest` at the point work stopped. See [Current verification status](#current-verification-status) before relying on it. Personal-account device login through this bridge is implemented but **not yet verified end-to-end**.
+> The device-code work-account login, the native streaming client, the the test host command-line path, and — after fixing its locale/timezone derivation — a live turn from inside the TUI (plus a continuation second turn) were verified live on the test host. See [Current verification status](#current-verification-status). Personal-account device login through this bridge is implemented but **not yet verified end-to-end**.
 
 ## What works
 
@@ -26,8 +26,8 @@ Stopped at the user's request. This is the exact handoff state:
 | Native ChatHub — work context | **Verified live.** A work-context question returned the expected answer, confirming that the work/enterprise invocation settings (`agent=work`, `licenseType=Premium`, enterprise option sets) reach organization grounding. |
 | `copilot-tui ask` CLI | **Verified live on the test host.** Streamed answer and JSON output worked. |
 | Textual TUI launch & layout | **Verified on the test host via tmux.** Top bar, Markdown transcript, input, hint line rendered. |
-| Textual TUI live turn | **Fix implemented, live retest pending.** Submitting a prompt from the TUI caused Copilot to return `type:2 value=InvalidRequest`, while `copilot-tui ask` with the same token worked. The TUI was the only path deriving `locale` from `LANG` (`sv-se`) and `timeZone` from `time.tzname` (`CST`, not an IANA name); the verified path used `en-us` + `UTC`. The TUI/CLI now defaults to `en-us` and the local IANA zone (via `/etc/localtime`, never the abbreviation), overridable with `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE`, and `protocol.build_chat_invocation` rejects any non-IANA zone with a `UTC`/0 fallback. Offline tests still pass; a live turn from inside the TUI has not yet been re-run, so treat the diagnosis as strongly supported but unconfirmed. |
-| Conversation continuation | Protocol code accepts a returned `Conversation` and reuses `conversationId`/`sessionId` with a fresh socket and `isStartOfSession=false`. Unit-tested protocol shape only; a live second turn was not completed before stop. |
+| Textual TUI live turn | **Verified live on the test host (fix applied).** Previously a prompt from the TUI returned `type:2 value=InvalidRequest` while `copilot-tui ask` with the same token worked. Cause: the TUI was the only path deriving `locale` from `LANG` (`sv-se`) and `timeZone` from `time.tzname` (`CST`, not an IANA name); the verified path used `en-us` + `UTC`. Fix: CLI defaults to `en-us` plus the local IANA zone (via `/etc/localtime`, never the abbreviation), overridable with `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE`, and `protocol.build_chat_invocation` rejects any non-IANA zone with a `UTC`/0 fallback. Retested via tmux on the test host: TUI sent `Reply with exactly: HELLO FROM TUI` and streamed back `HELLO FROM TUI`. |
+| Conversation continuation | **Verified live on the test host.** In the same TUI session, a follow-up question (`What did I just ask you to reply with?`) was answered correctly from the prior turn, confirming reuse of `conversationId`/`sessionId` with a fresh socket and `isStartOfSession=false`. |
 | Personal Microsoft account | **Not yet verified end-to-end.** See below. |
 | Token refresh after real expiry | Refresh-token exchange logic is implemented and unit-tested with fakes; a live, naturally expired access token was not waited out. |
 | Logout/status | Implemented; status verified on the test host; logout unit-tested. |
@@ -166,7 +166,7 @@ pyproject.toml
 
 ## Known gaps / next steps if work resumes
 
-1. ~~Fix the TUI live-turn `InvalidRequest`~~ (code fix done, see status table above; `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE` override the defaults). Remaining: retest a live turn via `tmux capture-pane` on the test host; if it still returns `InvalidRequest`, capture the exact invocation the TUI sends and diff it field-by-field against the working `ask` invocation.
-2. Complete or revise the personal-account Azure CLI FOCI bootstrap with the personal account; confirm the returned Copilot access token works against the consumer profile, or document that consumer device-code login is not reachable this way.
-3. Live-test a second turn using the returned `Conversation` object, and a naturally expired token refresh.
+1. ~~Fix the TUI live-turn `InvalidRequest`~~ — done and verified live on the test host (see status table). `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE` override the defaults.
+2. Complete or revise the personal-account Azure CLI FOCI bootstrap with the personal account; confirm the returned Copilot access token works against the consumer profile, or document that consumer device-code login is not reachable this way. (Needs the personal account's browser approval; not testable from the the test host work session.)
+3. ~~Live-test a second turn using the returned `Conversation` object~~ — done, verified live on the test host. Remaining: a naturally expired token refresh.
 4. UI allowances not implemented: multiline composer, file/image attachments, model picker, feedback buttons, copy-to-clipboard over SSH.
