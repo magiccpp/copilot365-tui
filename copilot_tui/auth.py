@@ -662,6 +662,20 @@ def complete_browser_login(
     return record
 
 
+def save_auth_url(url: str) -> Path:
+    """Persist the authorize URL so it can be retrieved without terminal
+    selection (which Textual apps block by owning the mouse)."""
+    state_dir = get_state_dir()
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = state_dir / "auth-url.txt"
+    path.write_text(str(url) + "\n", encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
 def _needs_refresh(record: dict[str, Any], lead_seconds: int = REFRESH_LEAD_SECONDS) -> bool:
     try:
         expires_at = float(record.get("expires_at") or 0)

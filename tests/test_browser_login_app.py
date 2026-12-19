@@ -10,6 +10,25 @@ except Exception as exc:  # textual not installed in some offline envs
 
 
 class BrowserLoginAppTests(unittest.TestCase):
+    def test_open_authorize_url_wsl_branch(self):
+        calls = []
+        orig_wsl = app_module._is_wsl
+        orig_popen = app_module.subprocess.Popen
+        orig_platform = app_module.sys.platform
+        try:
+            app_module._is_wsl = lambda: True
+            app_module.sys.platform = "linux"
+            app_module.subprocess.Popen = lambda args, **kw: calls.append(args)
+            how = app_module.open_authorize_url("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1")
+            self.assertIn("WSL", how)
+            self.assertEqual(calls[0][0], "rundll32.exe")
+            self.assertIn("url.dll,FileProtocolHandler", calls[0][1])
+        finally:
+            app_module._is_wsl = orig_wsl
+            app_module.subprocess.Popen = orig_popen
+            app_module.sys.platform = orig_platform
+
+
     def test_pilot_submit_empty_then_fake_exchange(self):
         import asyncio
 
@@ -23,6 +42,8 @@ class BrowserLoginAppTests(unittest.TestCase):
                     await pilot.pause()
                     self.assertIsNotNone(app.query_one("#callback", Input))
                     self.assertIsNotNone(app.query_one("#login-send", Button))
+                    self.assertIsNotNone(app.query_one("#login-open", Button))
+                    self.assertIsNotNone(app.query_one("#login-copy", Button))
                     # Empty submit: guidance, no exchange attempt.
                     await pilot.click("#login-send")
                     await pilot.pause()

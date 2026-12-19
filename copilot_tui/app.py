@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
@@ -12,7 +17,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.widgets import Button, Input, Markdown, Static, TextArea
 
-from .auth import AuthManager, begin_browser_login, complete_browser_login
+from .auth import AuthManager, begin_browser_login, complete_browser_login, save_auth_url
 from .client import stream_turn
 from .errors import AuthError, CopilotError
 from .protocol import Conversation
@@ -385,12 +390,45 @@ Screen {
     width: 14;
     margin: 0 1 1 1;
 }
+#login-open {
+    width: 18;
+    margin: 0 1 1 1;
+}
 #login-status {
     height: 3;
     padding: 0 1;
     color: #fca5a5;
 }
 """
+
+
+def _is_wsl() -> bool:
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        return "microsoft" in Path("/proc/sys/kernel/osrelease").read_text(encoding="utf-8").lower()
+    except OSError:
+        return False
+
+
+def open_authorize_url(url: str) -> str:
+    """Open the authorize URL in the user's default browser. Returns how."""
+    if sys.platform == "win32":
+        os.startfile(url)  # type: ignore[attr-defined]
+        return "the Windows default browser"
+    if _is_wsl():
+        subprocess.Popen(
+            ["rundll32.exe", "url.dll,FileProtocolHandler", url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return "the Windows default browser (via WSL)"
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "the macOS default browser"
+    if shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "xdg-open"
+    raise RuntimeError("no browser opener (xdg-open/open/start) found on this host")
 
 
 class BrowserLoginApp(App[bool]):
@@ -414,11 +452,16 @@ class BrowserLoginApp(App[bool]):
         self.profile = profile
         self.attempt = begin_browser_login(profile)
         self._busy = False
+        try:
+            self._url_file: Path | None = save_auth_url(self.attempt.url)
+        except OSError:
+            self._url_file = None
 
     def compose(self) -> ComposeResult:
         yield Static(Text(" Copilot 365 — browser sign-in", style="bold #93c5fd"), id="login-title")
         yield Markdown(
-            "1. Open this URL in Chrome (any device/browser where you are signed in):\n\n"
+            "1. Open this URL in Chrome — press **Open in browser** below if this is the same machine "
+            "(no copying needed), or **Copy URL** and paste it into any browser where you are signed in:\n\n"
             f"{self.attempt.url}\n\n"
             "2. Sign in there. The browser will bounce to a `wrongplace` page — expected.\n\n"
             "3. In that tab: **F12 → Network → Preserve log**, find the request to "
@@ -431,6 +474,7 @@ class BrowserLoginApp(App[bool]):
         yield Static(Text(""), id="login-status")
         yield Input(placeholder="Paste callback URL (nativeclient/landingv2)…", id="callback")
         with Horizontal():
+            yield Button("Open in browser", id="login-open", variant="primary")
             yield Button("Copy URL", id="login-copy")
             yield Button("Sign in", id="login-send", variant="primary")
 
@@ -450,15 +494,29 @@ class BrowserLoginApp(App[bool]):
         event.stop()
         await self._submit()
 
+    @on(Button.Pressed, "#login-open")
+    async def _open_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        status = self.query_one("#login-status", Static)
+        try:
+            how = await asyncio.to_thread(open_authorize_url, self.attempt.url)
+        except Exception as exc:
+            where = f" The URL is saved at {self._url_file}." if self._url_file else ""
+            status.update(Text(f"Could not open a browser ({type(exc).__name__}).{where} Use Copy URL, or select the URL text and press Ctrl+Shift+C (Windows Terminal)."))
+            return
+        status.update(Text(f"Opened in {how}. Sign in there; if no window appeared, use Copy URL instead."))
+
     @on(Button.Pressed, "#login-copy")
     async def _copy_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         # Terminal mouse selection does not work while a Textual app owns
-        # the mouse, and the URL wraps mid-token anyway. OSC 52 (via
-        # copy_to_clipboard) asks the terminal itself to set the clipboard.
+        # the mouse, and OSC 52 is silently dropped by some terminals
+        # (Windows Terminal) and by tmux without set-clipboard. The URL is
+        # also saved to a file, and Open in browser avoids copying entirely.
         self.copy_to_clipboard(self.attempt.url)
         status = self.query_one("#login-status", Static)
-        status.update(Text("Authorize URL copied to the clipboard (OSC 52) — paste it into Chrome's address bar with Ctrl+V. If nothing copied, your terminal does not support OSC 52; use Ctrl+Shift+C in Windows Terminal or run the TUI outside tmux."))
+        where = f" Fallback: saved at {self._url_file}." if self._url_file else ""
+        status.update(Text("Authorize URL sent to the clipboard (OSC 52) — paste into Chrome with Ctrl+V. If nothing copied, your terminal/tmux dropped OSC 52: use Open in browser instead, or Ctrl+Shift+C to copy a selection in Windows Terminal." + where))
 
     async def _submit(self) -> None:
         if self._busy:

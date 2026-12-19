@@ -8,7 +8,7 @@ import os
 import sys
 from typing import Any
 
-from .auth import BOOTSTRAPS, PROFILES, AuthManager, begin_browser_login, bootstrap_for, complete_browser_login, device_login
+from .auth import BOOTSTRAPS, PROFILES, AuthManager, begin_browser_login, bootstrap_for, complete_browser_login, device_login, save_auth_url
 from .errors import AuthError, CopilotTuiError
 from .client import stream_turn
 from .protocol import normalize_locale, normalize_time_zone
@@ -46,6 +46,10 @@ def _login_browser(args: argparse.Namespace, profile: str) -> int:
     _print("")
     _print("  STEP 1  Open this URL in Chrome (any computer/phone/browser):")
     _print(f"          {attempt.url}")
+    try:
+        _print(f"          (The URL is also saved at {save_auth_url(attempt.url)} — open/copy it from there if terminal selection is unavailable. Inside the TUI, use the Open in browser button instead.)")
+    except OSError:
+        pass
     _print("")
     _print("  STEP 2  Sign in there. The browser will bounce through a landing/nativeclient page — that is expected.")
     _print("  STEP 3  In that browser tab: F12 -> Network -> Preserve log, find the request")
@@ -78,6 +82,13 @@ def _login(args: argparse.Namespace) -> int:
     _print("The browser is opened on another computer or phone. Nothing needs to run on this host except this CLI.")
     if profile == "personal":
         _print(f"Personal account path: {boot.label} (FOCI) -> Copilot web token.")
+        _print("")
+        _print("  Note for personal/family accounts: Microsoft usually refuses device-code")
+        _print("  consent for these bootstrap apps (invalid_request). The supported path is")
+        _print("  the browser flow — press Ctrl+C now and run:")
+        _print("      copilot-tui run --browser --tier personal")
+        _print("  (sign in inside the TUI with Open in browser; no URL copying needed.)")
+        _print("  Continuing with device code anyway…")
     else:
         _print("Work/school path: Microsoft Office public client -> Copilot web token.")
     _print("")

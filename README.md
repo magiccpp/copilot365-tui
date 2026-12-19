@@ -77,14 +77,18 @@ refreshes use that broker exchange; plain redemption is refused
 copilot-tui run --browser --tier personal   # or: copilot-tui login --profile personal --browser
 ```
 
-The TUI shows the authorize URL (with a **Copy URL** button — terminal
-mouse selection does not work inside a Textual app). Open it in Chrome
-where you are signed in with the family account, sign in, then copy the
-`landingv2` callback request URL (DevTools → Network → Preserve log →
-Copy Request URL, or the address bar in query mode) and paste it into
-the TUI's sign-in field. Personal Sydney tokens are opaque JWE, so the
-stored account also keeps the consumer `chathub_tid` used in the
-Chathub path (`oid@chathub_tid`).
+The TUI shows the authorize URL with three ways to use it: **Open in
+browser** (same-machine sign-in, no copying — works over WSL via the
+Windows default browser), **Copy URL** (OSC 52; silently dropped by some
+terminals/tmux configurations), and a fallback copy saved to
+`auth-url.txt` in the state directory (terminal mouse selection does not
+work inside a Textual app). Sign in there with the family account, then
+copy the `landingv2` callback request URL (DevTools → Network →
+Preserve log → Copy Request URL, or the address bar in query mode) and
+paste it into the TUI's sign-in field. Personal Sydney tokens are opaque
+JWE, so the stored account also keeps the consumer `chathub_tid` used in
+the Chathub path (`oid@chathub_tid`). Choosing *Personal* in the
+device-code prompt prints a notice pointing here instead.
 
 ## Login (device code on another computer)
 
