@@ -114,6 +114,7 @@ class Composer(TextArea):
 class CopilotTuiApp(App[None]):
     TITLE = "Copilot 365 TUI"
     SUB_TITLE = "Microsoft 365 Copilot in your terminal"
+    CSS = CSS
     BINDINGS = [
         Binding("ctrl+n", "new_chat", "New chat"),
         Binding("ctrl+q", "quit_app", "Quit"),
