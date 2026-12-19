@@ -11,7 +11,7 @@ An unofficial Linux terminal UI for **Microsoft 365 Copilot**, with **Microsoft 
 - **Token storage** in `~/.local/state/copilot-tui/tokens.json` with mode `0600`; automatic refresh-token rotation on use.
 - **Native ChatHub streaming client** (SignalR JSON over WebSocket). Verified on the test host against a live work account for plain answers and a Work-IQ/work-context answer.
 - **`copilot-tui ask`** non-interactive command, verified live on the test host.
-- **Textual TUI** with a scrolling Markdown transcript, status bar, prompt input, streaming callbacks, temporary-chat behavior, `/new`, `/status`, `/help`, and `/quit`.
+- **Textual TUI** with a scrolling Markdown transcript, status bar, multiline prompt input (Enter sends, Shift+Enter inserts a newline, Ctrl+J also inserts a newline), streaming callbacks, temporary-chat behavior, `/new`, `/status`, `/copy` (copies the last reply via OSC 52, works over SSH when the terminal allows it), `/help`, and `/quit`.
 - **13 offline unit tests** covering the protocol frames, profile selection, token storage, refresh rotation, and device-code flow with fake HTTP responses. All pass on the test host.
 
 ## Current verification status
@@ -95,10 +95,12 @@ copilot-tui logout
 TUI keys and commands:
 
 - Enter — send the prompt
+- Shift+Enter (or Ctrl+J) — insert a newline in the prompt
 - Ctrl+N — start a new temporary conversation
 - Ctrl+Q — quit
 - `/new` — clear current conversation and start fresh
 - `/status` — account, mode, token expiry, current conversation id
+- `/copy` — copy the last Copilot reply to the clipboard (OSC 52)
 - `/help` — commands
 - `/quit` / `/exit` — leave
 
@@ -169,4 +171,4 @@ pyproject.toml
 1. ~~Fix the TUI live-turn `InvalidRequest`~~ — done and verified live on the test host (see status table). `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE` override the defaults.
 2. Complete or revise the personal-account Azure CLI FOCI bootstrap with the personal account; confirm the returned Copilot access token works against the consumer profile, or document that consumer device-code login is not reachable this way. (Needs the personal account's browser approval; not testable from the the test host work session.)
 3. ~~Live-test a second turn using the returned `Conversation` object~~ — done, verified live on the test host. Remaining: a naturally expired token refresh.
-4. UI allowances not implemented: multiline composer, file/image attachments, model picker, feedback buttons, copy-to-clipboard over SSH.
+4. ~~Multiline composer and `/copy` (OSC 52)~~ — implemented and pilot-tested headlessly (not yet live-verified with a real account). UI allowances still not implemented: file/image attachments, model picker, feedback buttons.

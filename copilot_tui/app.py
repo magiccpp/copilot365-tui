@@ -5,11 +5,11 @@ import time
 from typing import Any
 
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
-from textual.widgets import Button, Input, Markdown, Static
+from textual.widgets import Button, Markdown, Static, TextArea
 
 from .auth import AuthManager
 from .client import stream_turn
@@ -40,6 +40,9 @@ Screen {
 }
 #prompt {
     width: 1fr;
+    height: 3;
+    border: none;
+    padding: 0 1;
 }
 #send {
     width: 10;
@@ -55,9 +58,38 @@ Screen {
 
 HELP_TEXT = (
     "Commands: /new starts a fresh temporary chat; /status shows the signed-in account, "
-    "session expiry, and current chat id; /help shows this help; /quit or /exit leaves. "
-    "Ctrl+N = new chat, Ctrl+Q = quit. Enter sends a message."
+    "session expiry, and current chat id; /copy copies the last Copilot reply to the clipboard "
+    "(OSC 52, works over SSH when the terminal allows it); /help shows this help; "
+    "/quit or /exit leaves. "
+    "Ctrl+N = new chat, Ctrl+Q = quit. Enter sends a message; Shift+Enter inserts a newline."
 )
+
+
+class Composer(TextArea):
+    """Multiline prompt: Enter submits, Shift+Enter (or Ctrl+J) inserts a newline."""
+
+    class Submitted(events.Event):
+        """Posted when the user presses Enter to send the prompt."""
+
+        ALLOW_SELECTOR_MATCH = {"control"}
+
+        def __init__(self, control: Composer) -> None:
+            super().__init__()
+            self._control = control
+
+        @property
+        def control(self) -> Composer:
+            return self._control
+
+    async def on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted(self))
+        elif event.key in ("shift+enter", "ctrl+j"):
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
 
 
 class CopilotTuiApp(App[None]):
@@ -100,7 +132,7 @@ class CopilotTuiApp(App[None]):
         return (
             "# Microsoft 365 Copilot\n\n"
             f"{who}  \n{self._tier_label()}\n\n"
-            "Type a message below and press **Enter**.  \n"
+            "Type a message below and press **Enter** to send (**Shift+Enter** for a new line).  \n"
             "This TUI uses temporary Copilot chats (`disableMemory`) so prompts do not appear in your recent chat history.\n\n"
             "`/help` shows commands.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
         )
@@ -109,13 +141,13 @@ class CopilotTuiApp(App[None]):
         yield Static(Text(""), id="topbar")
         yield Markdown(self._welcome_markdown(), id="transcript")
         with Horizontal(id="composer"):
-            yield Input(placeholder="Ask Copilot…", id="prompt")
+            yield Composer(placeholder="Ask Copilot…  (Shift+Enter = new line)", id="prompt")
             yield Button("Send", id="send", variant="primary")
-        yield Static(Text("Enter send  ·  Ctrl+N new chat  ·  Ctrl+Q quit  ·  /help commands"), id="hint")
+        yield Static(Text("Enter send  ·  Shift+Enter new line  ·  Ctrl+N new chat  ·  Ctrl+Q quit  ·  /help commands"), id="hint")
 
     def on_mount(self) -> None:
         self._update_topbar()
-        self.query_one("#prompt", Input).focus()
+        self.query_one("#prompt", Composer).focus()
 
     # ---------- rendering ----------
     def _update_topbar(self) -> None:
@@ -166,8 +198,8 @@ class CopilotTuiApp(App[None]):
         self.system_messages.append(message)
 
     # ---------- input ----------
-    @on(Input.Submitted, "#prompt")
-    async def _input_submitted(self, event: Input.Submitted) -> None:
+    @on(Composer.Submitted, "#prompt")
+    async def _input_submitted(self, event: Composer.Submitted) -> None:
         event.stop()
         await self._consume_input()
 
@@ -177,11 +209,11 @@ class CopilotTuiApp(App[None]):
         await self._consume_input()
 
     async def _consume_input(self) -> None:
-        input_widget = self.query_one("#prompt", Input)
-        value = input_widget.value.strip()
+        input_widget = self.query_one("#prompt", Composer)
+        value = input_widget.text.strip()
         if not value or self._busy:
             return
-        input_widget.value = ""
+        input_widget.clear()
         if value.startswith("/"):
             await self._handle_command(value)
             return
@@ -218,27 +250,42 @@ class CopilotTuiApp(App[None]):
             )
             await self._refresh_transcript(force=True)
             return
+        if command == "copy":
+            answer = next(
+                (str(turn.get("answer") or "").strip() for turn in reversed(self.turns) if str(turn.get("answer") or "").strip()),
+                "",
+            )
+            if not answer:
+                self._add_system("Nothing to copy yet — ask Copilot something first.")
+            else:
+                try:
+                    self.copy_to_clipboard(answer)
+                    self._add_system("Copied the last Copilot reply to the clipboard.")
+                except Exception:
+                    self._add_system("Clipboard copy failed (your terminal may not support OSC 52).")
+            await self._refresh_transcript(force=True)
+            return
         if command in ("login", "logout"):
             self._add_system(f"Use `copilot-tui {'login' if command == 'login' else 'logout'}` from your shell after quitting the TUI with Ctrl+Q.")
             await self._refresh_transcript(force=True)
             return
         self.notify(f"Unknown command /{command}. Type /help.", title="Copilot 365", severity="warning")
-        self.query_one("#prompt", Input).focus()
+        self.query_one("#prompt", Composer).focus()
 
     def _reset_conversation(self) -> None:
         self.conversation = None
         self.turns = []
+        self.system_messages = []
 
     def action_new_chat(self) -> None:
         if self._busy:
             self.notify("Wait for the current reply to finish before starting a new chat.", title="Copilot 365")
             return
         self._reset_conversation()
-        self.system_messages = []
         self._add_system("Started a new temporary conversation.")
         self.run_worker(self._refresh_after_reset(), group="ui", exclusive=False)
         self._update_topbar()
-        self.query_one("#prompt", Input).focus()
+        self.query_one("#prompt", Composer).focus()
 
     async def _refresh_after_reset(self) -> None:
         await self._refresh_transcript(force=True)
@@ -253,7 +300,7 @@ class CopilotTuiApp(App[None]):
         self._busy = True
         turn: dict[str, Any] = {"user": text, "answer": "", "status": "Thinking…"}
         self.turns.append(turn)
-        input_widget = self.query_one("#prompt", Input)
+        input_widget = self.query_one("#prompt", Composer)
         button = self.query_one("#send", Button)
         input_widget.disabled = True
         button.disabled = True
@@ -298,7 +345,7 @@ class CopilotTuiApp(App[None]):
             turn["status"] = f"Unexpected error ({type(exc).__name__}). Check the terminal or retry."
         finally:
             self._busy = False
-            input_widget = self.query_one("#prompt", Input)
+            input_widget = self.query_one("#prompt", Composer)
             button = self.query_one("#send", Button)
             input_widget.disabled = False
             button.disabled = False

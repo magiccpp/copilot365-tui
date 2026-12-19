@@ -149,7 +149,12 @@ async def _run_ask(args: argparse.Namespace, prompt: str) -> int:
             sys.stdout.flush()
             printed = answer
 
-    result = await stream_turn(token, prompt, tier, None, on_update=on_update, timeout_seconds=args.timeout)
+    tz_name, tz_offset = _local_time_zone()
+    result = await stream_turn(
+        token, prompt, tier, None,
+        on_update=on_update, timeout_seconds=args.timeout,
+        locale=_locale_tag(), time_zone=tz_name, time_zone_offset=tz_offset,
+    )
     if args.json:
         _print(json.dumps({
             "text": result.text,
@@ -280,9 +285,14 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
     parser = _build_parser()
-    args = parser.parse_args(argv)
-    if not getattr(args, "command", None):
-        args = parser.parse_args(["run", *(argv or [])])
+    raw = list(sys.argv[1:]) if argv is None else list(argv)
+    # No subcommand means `run` (the TUI): bare `copilot-tui --tier personal`
+    # must reach the run parser, whose --tier the top level does not define.
+    if not raw:
+        raw = ["run"]
+    elif raw[0].startswith("-") and raw[0] not in ("-h", "--help", "--version"):
+        raw = ["run", *raw]
+    args = parser.parse_args(raw)
     try:
         return int(args.func(args))
     except KeyboardInterrupt:
