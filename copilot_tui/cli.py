@@ -39,7 +39,7 @@ def _choose_profile() -> str:
 
 
 def _login_browser(args: argparse.Namespace, profile: str) -> int:
-    attempt = begin_browser_login()
+    attempt = begin_browser_login(profile)
     _print("")
     _print("Microsoft 365 Copilot — browser login (auth-code + PKCE)")
     _print("This is the same sign-in https://m365.cloud.microsoft/chat uses in a real browser.")
@@ -47,13 +47,13 @@ def _login_browser(args: argparse.Namespace, profile: str) -> int:
     _print("  STEP 1  Open this URL in Chrome (any computer/phone/browser):")
     _print(f"          {attempt.url}")
     _print("")
-    _print("  STEP 2  Sign in there. The browser will bounce to a 'wrongplace'/nativeclient page — that is expected.")
+    _print("  STEP 2  Sign in there. The browser will bounce through a landing/nativeclient page — that is expected.")
     _print("  STEP 3  In that browser tab: F12 -> Network -> Preserve log, find the request")
-    _print("          to 'login.microsoftonline.com/common/oauth2/nativeclient', right-click -> Copy -> Request URL.")
-    _print("  STEP 4  Paste that full nativeclient URL below.")
+    _print(f"          to '{attempt.redirect_uri}', right-click -> Copy -> Request URL.")
+    _print("  STEP 4  Paste that full callback URL below.")
     _print("")
     try:
-        callback = input("Paste nativeclient callback URL: ").strip()
+        callback = input("Paste callback URL: ").strip()
     except EOFError as exc:
         raise AuthError("No callback URL was provided.") from exc
     if not callback:
@@ -187,7 +187,7 @@ async def _run_ask(args: argparse.Namespace, prompt: str) -> int:
         token, prompt, tier, None,
         on_update=on_update, timeout_seconds=args.timeout,
         locale=_locale_tag(), time_zone=tz_name, time_zone_offset=tz_offset,
-        oid=account.get("oid") or None, tid=account.get("tid") or None,
+        oid=account.get("oid") or None, tid=account.get("chathub_tid") or account.get("tid") or None,
     )
     if args.json:
         _print(json.dumps({

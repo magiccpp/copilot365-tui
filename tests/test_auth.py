@@ -127,31 +127,46 @@ class AuthTests(unittest.TestCase):
         self.assertIn("graph.microsoft.com/User.Read", session.requests[0][1]["scope"])
         self.assertEqual(session.requests[1][1]["client_id"], "d3590ed6-52b3-4102-aeff-aad2292ab01c")
 
-    def test_browser_login_personal_pkce_flow(self):
-        attempt = begin_browser_login()
-        self.assertIn("client_id=c0ab8ce9-e9a0-42e7-b064-33d422df41f1", attempt.url)
-        self.assertIn("code_challenge=", attempt.url)
-        self.assertIn("nativeclient", attempt.url)
-        access = jwt({"oid": OID, "tid": CONSUMER_TENANT, "exp": int(time.time()) + 3600})
+    def test_browser_login_personal_shell_flow(self):
+        attempt = begin_browser_login("personal")
+        self.assertIn("client_id=4765445b-32c6-49b0-83e6-1d93765276ca", attempt.url)
+        self.assertIn("landingv2", attempt.url)
+        self.assertEqual(attempt.verifier, "")
+        access = "opaque.jwe.parts.here.x"
         id_token = jwt({"oid": OID, "tid": CONSUMER_TENANT, "name": "Family User", "preferred_username": "person@example.com"})
-        callback = f"https://login.microsoftonline.com/common/oauth2/nativeclient?code=auth-code-1&state={attempt.state}"
+        callback = f"https://copilot.cloud.microsoft/landingv2?code=auth-code-1&state={attempt.state}"
         self.assertEqual(parse_callback_url(callback, attempt.state), "auth-code-1")
         with self.assertRaises(AuthError):
             parse_callback_url(callback, "wrong-state")
-        session = FakeSession([FakeResponse(200, {"access_token": access, "refresh_token": "browser-rt", "id_token": id_token, "expires_in": 3600})])
+        session = FakeSession([
+            FakeResponse(200, {"access_token": jwt({"oid": OID, "tid": CONSUMER_TENANT}), "refresh_token": "shell-rt", "id_token": id_token, "expires_in": 3600}),
+            FakeResponse(200, {"access_token": access, "refresh_token": "broker-rt", "expires_in": 28799}),
+        ])
         with tempfile.TemporaryDirectory() as td:
             record = complete_browser_login(callback, attempt, "personal", home=td, session=session)
             self.assertEqual(record["profile"], "personal")
-            self.assertEqual(record["bootstrap"], "browser-pkce")
+            self.assertEqual(record["bootstrap"], "browser-shell")
+            self.assertEqual(record["refresh_mode"], "broker")
             self.assertEqual(record["account"]["email"], "person@example.com")
             self.assertEqual(record["account"]["oid"], OID)
-            self.assertEqual(load_tokens(td)["refresh_token"], "browser-rt")
+            self.assertEqual(record["account"]["chathub_tid"], "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa")
+            self.assertEqual(load_tokens(td)["refresh_token"], "broker-rt")
+        first_url, first_data = session.requests[0]
+        self.assertEqual(first_data["client_id"], "4765445b-32c6-49b0-83e6-1d93765276ca")
+        self.assertEqual(first_data["grant_type"], "authorization_code")
+        self.assertEqual(first_data["code"], "auth-code-1")
         url, data = session.requests[-1]
-        self.assertIn("oauth2/v2.0/token", url)
-        self.assertEqual(data["grant_type"], "authorization_code")
-        self.assertEqual(data["code"], "auth-code-1")
-        self.assertEqual(data["code_verifier"], attempt.verifier)
-        self.assertIn("substrate.office.com/sydney/M365Chat.Read", data["scope"])
+        self.assertIn("brk_client_id=4765445b-32c6-49b0-83e6-1d93765276ca", url)
+        self.assertEqual(data["client_id"], "c0ab8ce9-e9a0-42e7-b064-33d422df41f1")
+        self.assertEqual(data["refresh_token"], "shell-rt")
+        self.assertIn("sydney/v2/.default", data["scope"])
+
+    def test_browser_login_work_pkce_attempt(self):
+        attempt = begin_browser_login("work")
+        self.assertIn("client_id=c0ab8ce9-e9a0-42e7-b064-33d422df41f1", attempt.url)
+        self.assertIn("code_challenge=", attempt.url)
+        self.assertIn("nativeclient", attempt.url)
+        self.assertTrue(attempt.verifier)
 
     def test_missing_refresh_token_reports_clear_error(self):
         session = FakeSession([
@@ -175,6 +190,29 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(record["refresh_token"], "rotated")
             self.assertEqual(load_tokens(td)["refresh_token"], "rotated")
             self.assertEqual(manager.status()["profile"], "work")
+
+    def test_personal_broker_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            old = {
+                "refresh_token": "shell-rt", "access_token": "old-jwe", "expires_at": int(time.time()) - 10,
+                "profile": "personal", "bootstrap": "browser-capture", "refresh_mode": "broker",
+                "account": {"name": "Family User", "email": "person@example.com", "oid": OID, "tid": CONSUMER_TENANT, "chathub_tid": "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa"},
+            }
+            save_tokens(old, td)
+            new_access = jwt({"exp": int(time.time()) + 28799})
+            session = FakeSession([FakeResponse(200, {"access_token": new_access, "refresh_token": "rotated-broker-rt", "expires_in": 28799})])
+            manager = AuthManager(home=td, session=session)
+            token, record = manager.get_access_token()
+            self.assertEqual(token, new_access)
+            self.assertEqual(record["refresh_token"], "rotated-broker-rt")
+            self.assertEqual(record["account"]["chathub_tid"], "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa")
+            self.assertEqual(record["profile"], "personal")
+        url, data = session.requests[-1]
+        self.assertIn(CONSUMER_TENANT, url)
+        self.assertIn("brk_client_id=4765445b-32c6-49b0-83e6-1d93765276ca", url)
+        self.assertEqual(data["redirect_uri"], "brk-multihub://outlook.office.com")
+        self.assertIn("sydney/v2/.default", data["scope"])
+        self.assertEqual(data["refresh_token"], "shell-rt")
 
     def test_invalid_grant_becomes_expired_error(self):
         with tempfile.TemporaryDirectory() as td:

@@ -49,6 +49,20 @@ BROWSER_REDIRECT_URI = "https://login.microsoftonline.com/common/oauth2/nativecl
 # not credentials: public clients authenticate with PKCE/device grants and
 # have no client secret, so publishing the IDs does not grant access.
 COPILOT_CLIENT_ID = "c0ab8ce9-e9a0-42e7-b064-33d422df41f1"
+# M365 shell client (m365.cloud.microsoft). Personal/family sign-in happens
+# against this client; its refresh token is then redeemed at the Copilot
+# client through MSAL's broker parameters (observed in the web app).
+SHELL_CLIENT_ID = "4765445b-32c6-49b0-83e6-1d93765276ca"
+BROKER_SCOPE = "https://substrate.office.com/sydney/v2/.default openid profile offline_access"
+BROKER_REDIRECT_URI = "brk-multihub://outlook.office.com"
+BROKER_CLIENT_REDIRECT_URI = "https://copilot.cloud.microsoft/spalanding"
+BROKER_ORIGIN = "https://copilot.cloud.microsoft"
+SHELL_REDIRECT_URI = "https://copilot.cloud.microsoft/landingv2"
+SHELL_SCOPE = "openid profile offline_access https://www.office.com/v2/OfficeHome.All"
+# Synthetic consumer tenant in the Chathub path for personal accounts
+# (observed in a live m365.cloud.microsoft browser capture; the AAD tenant
+# claim instead reports the consumer tenant 9188040d-…).
+CONSUMER_CHATHUB_TID = "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa"
 M365_SCOPES = (
     "openid profile offline_access "
     "https://substrate.office.com/sydney/M365Chat.Read "
@@ -261,8 +275,9 @@ def save_tokens(data: dict[str, Any], home: Path | str | None = None) -> Path:
     return path
 
 
-def _post_json(session: requests.Session, url: str, data: dict[str, str], timeout: int = 45) -> tuple[int, dict[str, Any]]:
-    response = session.post(url, data=data, timeout=timeout, headers={"Accept": "application/json"})
+def _post_json(session: requests.Session, url: str, data: dict[str, str], timeout: int = 45, headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+    merged = {"Accept": "application/json", **(headers or {})}
+    response = session.post(url, data=data, timeout=timeout, headers=merged)
     try:
         body = response.json()
     except Exception:
@@ -413,27 +428,47 @@ def device_login(
 
 @dataclass(frozen=True)
 class BrowserLoginAttempt:
-    """State for one browser auth-code (PKCE) login attempt."""
+    """State for one browser auth-code login attempt."""
 
     url: str
     verifier: str
     state: str
+    client_id: str = COPILOT_CLIENT_ID
+    redirect_uri: str = BROWSER_REDIRECT_URI
+    scope: str = M365_SCOPES
 
 
-def begin_browser_login() -> BrowserLoginAttempt:
-    """Build the authorize URL a real browser uses for the Copilot web client.
+def begin_browser_login(profile: str = "work") -> BrowserLoginAttempt:
+    """Build the authorize URL a real browser uses for Copilot sign-in.
 
-    This is the same flow https://m365.cloud.microsoft/chat uses (auth code
-    + PKCE against client ``c0ab8ce9-…``), so it works for account types
-    whose consent the device-code/FOCI bootstraps cannot obtain (notably
-    personal/family Microsoft accounts). The user opens ``url`` in any
-    browser, signs in, and pastes back the transient ``nativeclient``
-    callback URL.
+    Work/school: auth code + PKCE against the Copilot web client
+    (``c0ab8ce9-…``, nativeclient redirect). Personal/family: the same
+    client rejects personal accounts at the username step, so sign in
+    against the M365 shell client (``4765445b-…``, landingv2 redirect,
+    as https://m365.cloud.microsoft/chat does) and redeem its refresh
+    token at the Copilot client through the broker exchange (see
+    :func:`_broker_exchange`). The user opens ``url`` in any browser,
+    signs in, and pastes back the callback URL.
     """
+    state = secrets.token_urlsafe(24)
+    if profile == "personal":
+        query = urlencode({
+            "client_id": SHELL_CLIENT_ID,
+            "response_type": "code",
+            "redirect_uri": SHELL_REDIRECT_URI,
+            "scope": SHELL_SCOPE,
+            "response_mode": "query",
+            "prompt": "select_account",
+            "state": state,
+            "nonce": secrets.token_urlsafe(24),
+        })
+        return BrowserLoginAttempt(
+            url=f"{AUTHORIZE_URL}?{query}", verifier="", state=state,
+            client_id=SHELL_CLIENT_ID, redirect_uri=SHELL_REDIRECT_URI, scope=SHELL_SCOPE,
+        )
     verifier = secrets.token_urlsafe(48)
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    state = secrets.token_urlsafe(24)
     query = urlencode({
         "client_id": COPILOT_CLIENT_ID,
         "response_type": "code",
@@ -448,6 +483,48 @@ def begin_browser_login() -> BrowserLoginAttempt:
     return BrowserLoginAttempt(url=f"{AUTHORIZE_URL}?{query}", verifier=verifier, state=state)
 
 
+def _broker_exchange(
+    session: requests.Session, refresh_token: str, oid: str, tenant: str
+) -> tuple[int, dict[str, Any]]:
+    """Redeem a shell refresh token at the Copilot client (browser replica).
+
+    Broker parameters ride in both the query string and the body, the
+    SPA Origin header is required (AADSTS90023 otherwise), and
+    ``client_info``/``X-AnchorMailbox`` tie the grant to the account.
+    """
+    client_info = base64.urlsafe_b64encode(
+        json.dumps({"uid": oid, "utid": tenant}).encode()
+    ).rstrip(b"=").decode("ascii")
+    query = urlencode({
+        "brk_client_id": SHELL_CLIENT_ID,
+        "brk_redirect_uri": BROKER_CLIENT_REDIRECT_URI,
+        "client_id": COPILOT_CLIENT_ID,
+    })
+    url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token?{query}"
+    return _post_json(
+        session,
+        url,
+        {
+            "client_id": COPILOT_CLIENT_ID,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "redirect_uri": BROKER_REDIRECT_URI,
+            "brk_client_id": SHELL_CLIENT_ID,
+            "brk_redirect_uri": BROKER_CLIENT_REDIRECT_URI,
+            "scope": BROKER_SCOPE,
+            "client_info": client_info,
+            "x-client-SKU": "msal.js.browser",
+            "x-client-VER": "5.9.1",
+            "x-ms-lib-capability": "retry-after, h429",
+        },
+        headers={
+            "Origin": BROKER_ORIGIN,
+            "Referer": f"{BROKER_ORIGIN}/",
+            "X-AnchorMailbox": f"Oid:{oid}@{tenant}",
+        },
+    )
+
+
 def parse_callback_url(callback_url: str, expected_state: str | None = None) -> str:
     """Extract the auth code from a pasted nativeclient callback URL."""
     params = parse_qs(urlparse(str(callback_url or "").strip()).query)
@@ -460,10 +537,69 @@ def parse_callback_url(callback_url: str, expected_state: str | None = None) -> 
     code = _clean_text((params.get("code") or [""])[0])
     if not code:
         raise AuthError(
-            "No auth code found in that URL. Paste the full 'nativeclient' request URL "
-            "from DevTools -> Network (Preserve log), not the final wrongplace address."
+            "No auth code found in that URL. Paste the full callback request URL "
+            "from DevTools -> Network (Preserve log) for this attempt's redirect URI."
         )
     return code
+
+
+def _complete_shell_browser_login(
+    code: str,
+    attempt: BrowserLoginAttempt,
+    profile: str,
+    s: requests.Session,
+    home: Path | str | None,
+) -> dict[str, Any]:
+    """Shell-client code exchange, then broker redemption for a Sydney token."""
+    try:
+        status, body = _post_json(s, TOKEN_URL, {
+            "client_id": SHELL_CLIENT_ID,
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": attempt.redirect_uri,
+            "scope": attempt.scope,
+        })
+    except requests.RequestException as exc:
+        raise AuthError(f"Could not reach Microsoft sign-in ({type(exc).__name__}). Check the network and retry.") from exc
+    shell_rt = str(body.get("refresh_token") or "")
+    if status != 200 or not shell_rt:
+        raise AuthError(_oauth_error(body, "Microsoft shell sign-in was refused"))
+    shell_id_claims = decode_jwt_unverified(str(body.get("id_token") or ""))
+    shell_account = account_from_claims(shell_id_claims)
+    oid = shell_account.get("oid") or ""
+    tenant = shell_account.get("tid") or CONSUMER_TENANT
+    try:
+        status, broker_body = _broker_exchange(s, shell_rt, oid, tenant)
+    except requests.RequestException as exc:
+        raise AuthError(f"Signed in, but could not contact Copilot to exchange the token ({type(exc).__name__}).") from exc
+    access_token = str(broker_body.get("access_token") or "")
+    if status != 200 or not access_token:
+        raise AuthError(_oauth_error(broker_body, "Copilot token exchange was refused"))
+    refresh_token = str(broker_body.get("refresh_token") or shell_rt)
+    access_claims = decode_jwt_unverified(access_token)
+    broker_id_claims = decode_jwt_unverified(str(broker_body.get("id_token") or ""))
+    merged = _dedupe_claims(shell_id_claims, broker_id_claims, access_claims)
+    account = account_from_claims(merged)
+    if not account.get("oid"):
+        account["oid"] = oid
+    if not account.get("tid"):
+        account["tid"] = tenant
+    account["chathub_tid"] = CONSUMER_CHATHUB_TID
+    expires_in = int(broker_body.get("expires_in") or 3600)
+    record = {
+        "version": 1,
+        "profile": detect_profile(access_claims or merged, profile),
+        "requested_profile": profile,
+        "bootstrap": "browser-shell",
+        "refresh_mode": "broker",
+        "account": account,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at": int(access_claims.get("exp") or (time.time() + expires_in)),
+        "saved_at": int(time.time()),
+    }
+    save_tokens(record, home)
+    return record
 
 
 def complete_browser_login(
@@ -474,11 +610,18 @@ def complete_browser_login(
     home: Path | str | None = None,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
-    """Exchange a pasted browser callback code for Copilot tokens and store them."""
+    """Exchange a pasted browser callback code for Copilot tokens and store them.
+
+    Personal attempts (shell client) first exchange the code for a shell
+    refresh token, then redeem it at the Copilot client via the broker
+    exchange — the exact chain the web app performs.
+    """
     if profile not in PROFILES:
         raise AuthError("Account profile must be 'work' or 'personal'.")
     code = parse_callback_url(callback_url, attempt.state)
     s = session or requests.Session()
+    if attempt.client_id == SHELL_CLIENT_ID:
+        return _complete_shell_browser_login(code, attempt, profile, s, home)
     try:
         status, body = _post_json(s, TOKEN_URL, {
             "client_id": COPILOT_CLIENT_ID,
@@ -549,10 +692,62 @@ class AuthManager:
             return str(record["access_token"]), record
         return self._refresh(record)
 
+    def _store_refreshed(self, record: dict[str, Any], body: dict[str, Any], access_token: str) -> tuple[str, dict[str, Any]]:
+        # Refresh tokens rotate. Persist the replacement immediately so the
+        # token family is not lost after the first refresh.
+        record["access_token"] = access_token
+        if body.get("refresh_token"):
+            record["refresh_token"] = str(body["refresh_token"])
+        claims = decode_jwt_unverified(access_token)
+        record["expires_at"] = int(claims.get("exp") or (time.time() + int(body.get("expires_in") or 3600)))
+        record["profile"] = detect_profile(claims or record.get("account", {}), record.get("profile"))
+        record["saved_at"] = int(time.time())
+        merged = _dedupe_claims(record.get("account", {}), decode_jwt_unverified(str(body.get("id_token") or "")), claims)
+        old_account = record.get("account") if isinstance(record.get("account"), dict) else {}
+        new_account = account_from_claims(merged)
+        for key in ("name", "email", "oid", "tid", "chathub_tid"):
+            if not new_account.get(key) and old_account.get(key):
+                new_account[key] = old_account[key]
+        record["account"] = new_account
+        save_tokens(record, self.home)
+        return access_token, record
+
+    def _refresh_broker(self, record: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Refresh a personal/family session the way the web app does.
+
+        The shell client's refresh token is redeemed at the Copilot client
+        with MSAL broker parameters (brk_* in the query and body, SPA
+        Origin header, client_info, X-AnchorMailbox). Verified live against
+        the consumer tenant: plain redemption is refused (invalid_grant /
+        AADSTS90023 without Origin), the broker replica returns a fresh
+        JWE Sydney token plus a rotated refresh token.
+        """
+        account = record.get("account") if isinstance(record.get("account"), dict) else {}
+        oid = str(account.get("oid") or "")
+        tenant = str(account.get("tid") or CONSUMER_TENANT)
+        try:
+            status, body = _broker_exchange(
+                self.session, str(record.get("refresh_token") or ""), oid, tenant
+            )
+        except requests.RequestException as exc:
+            raise AuthError(f"Could not refresh the Copilot session ({type(exc).__name__}). Check the network and retry.") from exc
+        access_token = str(body.get("access_token") or "")
+        if status != 200 or not access_token:
+            error = str(body.get("error") or "")
+            if error in ("invalid_grant", "interaction_required", "invalid_client", "unauthorized_client"):
+                raise AuthExpiredError("Your Copilot session has expired. Run 'copilot-tui login' again.")
+            raise AuthError(_oauth_error(body, "Could not refresh the Copilot session"))
+        return self._store_refreshed(record, body, access_token)
+
     def _refresh(self, record: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         refresh_token = str(record.get("refresh_token") or "")
         if not refresh_token:
             raise AuthExpiredError("Your Copilot session has expired. Run 'copilot-tui login' again.")
+        account = record.get("account") if isinstance(record.get("account"), dict) else {}
+        if record.get("refresh_mode") == "broker" or (
+            record.get("profile") == "personal" and account.get("chathub_tid")
+        ):
+            return self._refresh_broker(record)
         try:
             status, body = _post_json(
                 self.session,
@@ -572,24 +767,7 @@ class AuthManager:
             if error in ("invalid_grant", "interaction_required", "invalid_client", "unauthorized_client"):
                 raise AuthExpiredError("Your Copilot session has expired. Run 'copilot-tui login' again.")
             raise AuthError(_oauth_error(body, "Could not refresh the Copilot session"))
-        # Refresh tokens rotate. Persist the replacement immediately so the
-        # token family is not lost after the first refresh.
-        record["access_token"] = access_token
-        if body.get("refresh_token"):
-            record["refresh_token"] = str(body["refresh_token"])
-        claims = decode_jwt_unverified(access_token)
-        record["expires_at"] = int(claims.get("exp") or (time.time() + int(body.get("expires_in") or 3600)))
-        record["profile"] = detect_profile(claims or record.get("account", {}), record.get("profile"))
-        record["saved_at"] = int(time.time())
-        merged = _dedupe_claims(record.get("account", {}), decode_jwt_unverified(str(body.get("id_token") or "")), claims)
-        old_account = record.get("account") if isinstance(record.get("account"), dict) else {}
-        new_account = account_from_claims(merged)
-        for key in ("name", "email", "oid", "tid"):
-            if not new_account.get(key) and old_account.get(key):
-                new_account[key] = old_account[key]
-        record["account"] = new_account
-        save_tokens(record, self.home)
-        return access_token, record
+        return self._store_refreshed(record, body, access_token)
 
     def status(self) -> dict[str, Any]:
         record = self.load()

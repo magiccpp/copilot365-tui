@@ -335,7 +335,7 @@ class CopilotTuiApp(App[None]):
                 time_zone=self.time_zone,
                 time_zone_offset=self.time_zone_offset,
                 oid=account.get("oid") or None,
-                tid=account.get("tid") or None,
+                tid=account.get("chathub_tid") or account.get("tid") or None,
             )
             self.conversation = result.conversation
             turn["answer"] = result.text
@@ -412,7 +412,7 @@ class BrowserLoginApp(App[bool]):
     def __init__(self, profile: str = "personal"):
         super().__init__()
         self.profile = profile
-        self.attempt = begin_browser_login()
+        self.attempt = begin_browser_login(profile)
         self._busy = False
 
     def compose(self) -> ComposeResult:
@@ -422,14 +422,14 @@ class BrowserLoginApp(App[bool]):
             f"{self.attempt.url}\n\n"
             "2. Sign in there. The browser will bounce to a `wrongplace` page — expected.\n\n"
             "3. In that tab: **F12 → Network → Preserve log**, find the request to "
-            "`login.microsoftonline.com/common/oauth2/nativeclient`, "
+            f"`{self.attempt.redirect_uri}`, "
             "right-click → **Copy → Request URL**.\n\n"
-            "4. Paste that full nativeclient URL below and press **Sign in**.\n\n"
+            "4. Paste that full callback URL below and press **Sign in**.\n\n"
             "Ctrl+Q cancels.",
             id="login-help",
         )
         yield Static(Text(""), id="login-status")
-        yield Input(placeholder="Paste nativeclient callback URL…", id="callback")
+        yield Input(placeholder="Paste callback URL (nativeclient/landingv2)…", id="callback")
         with Horizontal():
             yield Button("Copy URL", id="login-copy")
             yield Button("Sign in", id="login-send", variant="primary")
@@ -466,7 +466,7 @@ class BrowserLoginApp(App[bool]):
         callback = self.query_one("#callback", Input).value.strip()
         status = self.query_one("#login-status", Static)
         if not callback:
-            status.update(Text("Paste the nativeclient callback URL first."))
+            status.update(Text("Paste the callback URL first."))
             return
         self._busy = True
         status.update(Text("Signing in…"))

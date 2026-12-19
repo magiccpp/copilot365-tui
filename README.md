@@ -12,7 +12,7 @@ An unofficial Linux terminal UI for **Microsoft 365 Copilot**, with **Microsoft 
 - **Native ChatHub streaming client** (SignalR JSON over WebSocket). Verified on the test host against a live work account for plain answers and a Work-IQ/work-context answer.
 - **`copilot-tui ask`** non-interactive command, verified live on the test host.
 - **Textual TUI** with a scrolling Markdown transcript, status bar, multiline prompt input (Enter sends, Shift+Enter inserts a newline, Ctrl+J also inserts a newline), streaming callbacks, temporary-chat behavior, `/new`, `/status`, `/copy` (copies the last reply via OSC 52, works over SSH when the terminal allows it), `/help`, and `/quit`.
-- **13 offline unit tests** covering the protocol frames, profile selection, token storage, refresh rotation, and device-code flow with fake HTTP responses. All pass on the test host.
+- **18 offline unit tests** covering the protocol frames, profile selection, token storage, refresh rotation (plain and broker), device-code flow, browser shell/PKCE flow, and the Textual browser-login pilot, with fake HTTP responses. All pass on the test host.
 
 ## Current verification status
 
@@ -28,8 +28,8 @@ Stopped at the user's request. This is the exact handoff state:
 | Textual TUI launch & layout | **Verified on the test host via tmux.** Top bar, Markdown transcript, input, hint line rendered. |
 | Textual TUI live turn | **Verified live on the test host (fix applied).** Previously a prompt from the TUI returned `type:2 value=InvalidRequest` while `copilot-tui ask` with the same token worked. Cause: the TUI was the only path deriving `locale` from `LANG` (`sv-se`) and `timeZone` from `time.tzname` (`CST`, not an IANA name); the verified path used `en-us` + `UTC`. Fix: CLI defaults to `en-us` plus the local IANA zone (via `/etc/localtime`, never the abbreviation), overridable with `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE`, and `protocol.build_chat_invocation` rejects any non-IANA zone with a `UTC`/0 fallback. Retested via tmux on the test host: TUI sent `Reply with exactly: HELLO FROM TUI` and streamed back `HELLO FROM TUI`. |
 | Conversation continuation | **Verified live on the test host.** In the same TUI session, a follow-up question (`What did I just ask you to reply with?`) was answered correctly from the prior turn, confirming reuse of `conversationId`/`sessionId` with a fresh socket and `isStartOfSession=false`. |
-| Personal Microsoft account | **Not yet verified end-to-end.** See below. |
-| Token refresh after real expiry | Refresh-token exchange logic is implemented and unit-tested with fakes; a live, naturally expired access token was not waited out. |
+| Personal Microsoft account | **Chat + refresh verified live on the test host (2026-12-19)** with a browser-captured session: `ask` streamed a reply on the consumer tier, and a forced-expiry refresh succeeded via the broker exchange (see below). The fresh shell-client browser login (`--browser`) that replaces the capture is implemented and unit-tested; its first live paste-through still needs a browser sign-in. Device-code login for personal accounts remains blocked at consent. See below. |
+| Token refresh after real expiry | **Verified live (personal, broker path):** access token forced to expiry on the test host, `copilot-tui ask` transparently refreshed via the broker exchange and answered. Enterprise plain refresh remains fake-tested only. |
 | Logout/status | Implemented; status verified on the test host; logout unit-tested. |
 
 ## Personal Microsoft accounts
@@ -62,19 +62,29 @@ Dependencies: `textual>=8,<9`, `websockets>=15,<18`, `requests>=2.31`. Testing o
 
 Device-code login for personal accounts is blocked at Microsoft's browser
 consent step for the first-party bootstrap apps tried so far
-(`invalid_request`: not pre-authorized for personal accounts), so use the
-browser flow instead — it mimics https://m365.cloud.microsoft/chat
-(auth-code + PKCE against the Copilot web client):
+(`invalid_request`: not pre-authorized for personal accounts), and the
+Copilot web client itself rejects personal accounts at its authorize step
+("use your work or school account"). The working browser flow therefore
+mimics https://m365.cloud.microsoft/chat exactly as captured: sign in
+against the M365 **shell client** (which accepts personal accounts), then
+redeem its refresh token at the Copilot client with MSAL broker
+parameters (`brk_*`, SPA `Origin`, `client_info`, `X-AnchorMailbox`,
+scope `https://substrate.office.com/sydney/v2/.default`). Personal
+refreshes use that broker exchange; plain redemption is refused
+(`invalid_grant` / AADSTS90023 without Origin).
 
 ```bash
 copilot-tui run --browser --tier personal   # or: copilot-tui login --profile personal --browser
 ```
 
-The TUI shows the authorize URL. Open it in Chrome where you are signed in
-with the family account, sign in, then copy the transient
-`nativeclient` request URL (DevTools → Network → Preserve log → Copy
-Request URL) and paste it into the TUI's sign-in field. Tokens are then
-stored exactly like device-code logins.
+The TUI shows the authorize URL (with a **Copy URL** button — terminal
+mouse selection does not work inside a Textual app). Open it in Chrome
+where you are signed in with the family account, sign in, then copy the
+`landingv2` callback request URL (DevTools → Network → Preserve log →
+Copy Request URL, or the address bar in query mode) and paste it into
+the TUI's sign-in field. Personal Sydney tokens are opaque JWE, so the
+stored account also keeps the consumer `chathub_tid` used in the
+Chathub path (`oid@chathub_tid`).
 
 ## Login (device code on another computer)
 
@@ -187,6 +197,6 @@ pyproject.toml
 ## Known gaps / next steps if work resumes
 
 1. ~~Fix the TUI live-turn `InvalidRequest`~~ — done and verified live on the test host (see status table). `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE` override the defaults.
-2. Confirm the revised personal-account bootstrap (`office-graph`, fallback `vscode`) live with the personal Outlook account: browser consent without the first-party pre-authorization error, a family refresh token issued, and the Copilot exchange + consumer ChatHub turn working — or document that consumer device-code login is not reachable this way. (Needs the personal account's browser approval; not testable from the the test host work session without it.)
+2. ~~Confirm personal-account login~~ — device-code consent is refused for personal accounts (documented above); the shell-client browser flow + broker exchange is implemented, and consumer chat + broker refresh were verified live on the test host from a browser-captured session. Remaining: first live paste-through of the new `--browser` shell login itself (needs a browser sign-in), then retire the capture-derived `bootstrap=browser-capture` records.
 3. ~~Live-test a second turn using the returned `Conversation` object~~ — done, verified live on the test host. Remaining: a naturally expired token refresh.
 4. ~~Multiline composer and `/copy` (OSC 52)~~ — implemented and pilot-tested headlessly (not yet live-verified with a real account). UI allowances still not implemented: file/image attachments, model picker, feedback buttons.
