@@ -4,6 +4,7 @@ import unittest
 try:
     from copilot_tui.app import Composer, CopilotTuiApp
     from copilot_tui.auth import AuthManager
+    from textual.widgets import OptionList
 except Exception as exc:
     raise unittest.SkipTest(f"textual unavailable: {exc}")
 
@@ -19,35 +20,8 @@ class FakeAuth(AuthManager):
         return "tok", {"account": {"oid": "o", "tid": "t"}}
 
 
-class HistoryCommandTests(unittest.TestCase):
-    def test_slash_history_lists_turns_and_empty_state(self):
-        async def run():
-            app = CopilotTuiApp(FakeAuth(), "personal")
-            async with app.run_test() as pilot:
-                await pilot.pause()
-                app.turns = [
-                    {"user": "What is 2+2?", "answer": "4", "status": ""},
-                    {"user": "And times 10?", "answer": "40", "status": ""},
-                ]
-                box = app.query_one("#prompt", Composer)
-                box.focus()
-                box.text = "/history"
-                await pilot.press("enter")
-                await pilot.pause(0.3)
-                msg = app.system_messages[-1]
-                self.assertIn("History", msg)
-                self.assertIn("What is 2+2?", msg)
-                self.assertIn("Copilot: 40", msg)
-                app.turns = []
-                box.focus()
-                box.text = "/history"
-                await pilot.press("enter")
-                await pilot.pause(0.3)
-                self.assertIn("No history", app.system_messages[-1])
-
-        asyncio.run(run())
-
-    def test_chats_and_open_commands_load_account_history(self):
+class ChatsPickerTests(unittest.TestCase):
+    def test_chats_picker_cursor_select_opens_chat_and_escape_closes(self):
         import copilot_tui.app as app_module
 
         async def run():
@@ -58,37 +32,55 @@ class HistoryCommandTests(unittest.TestCase):
                 {"conversationId": "conv-1", "chatName": "Saved one", "createTimeUtc": 1797671291070},
                 {"conversationId": "conv-2", "chatName": "Saved two"},
             ]
-            app_module.account_history.fetch_conversation = lambda token, oid, tid, cid, tier: calls.append(("show", cid)) or {
-                "conversationId": cid,
-                "chatName": "Saved one",
-                "messages": [
-                    {"author": "user", "text": "old question"},
-                    {"author": "bot", "text": "old answer"},
-                ],
-            }
+
+            def fake_fetch(token, oid, tid, cid, tier):
+                calls.append(("show", cid))
+                return {
+                    "conversationId": cid,
+                    "chatName": "Saved one" if cid == "conv-1" else "Saved two",
+                    "messages": [
+                        {"author": "user", "text": "old question"},
+                        {"author": "bot", "text": "old answer " + cid},
+                    ],
+                }
+
+            app_module.account_history.fetch_conversation = fake_fetch
             try:
                 app = CopilotTuiApp(FakeAuth(), "personal")
                 async with app.run_test() as pilot:
                     await pilot.pause()
                     box = app.query_one("#prompt", Composer)
+                    picker = app.query_one("#chat-picker", OptionList)
                     box.focus()
                     box.text = "/chats"
                     await pilot.press("enter")
                     await pilot.pause(0.4)
-                    self.assertIn("Saved chats", app.system_messages[-1])
-                    self.assertIn("Saved one", app.system_messages[-1])
+                    self.assertTrue(picker.display)
+                    self.assertEqual(picker.option_count, 2)
                     self.assertEqual(app.account_chats[0]["conversationId"], "conv-1")
-                    box.focus()
-                    box.text = "/open 1"
+                    # Move cursor down to the second chat and select it with Enter.
+                    await pilot.press("down")
+                    await pilot.pause(0.1)
                     await pilot.press("enter")
                     await pilot.pause(0.4)
-                    self.assertEqual(app.viewed_chat["conversationId"], "conv-1")
+                    self.assertFalse(picker.display)
+                    self.assertEqual(app.viewed_chat["conversationId"], "conv-2")
                     rendered = app._render_transcript()
-                    self.assertIn("Saved chat: Saved one", rendered)
-                    self.assertIn("old answer", rendered)
+                    self.assertIn("Saved chat: Saved two", rendered)
+                    self.assertIn("old answer conv-2", rendered)
                     self.assertEqual(calls[0][0], "list")
-                    self.assertEqual(calls[1], ("show", "conv-1"))
+                    self.assertEqual(calls[1], ("show", "conv-2"))
                     self.assertEqual(calls[0][1:], ("tok", "o", "t", "personal"))
+                    # Reopen picker and cancel with Escape; nothing loads.
+                    box.focus()
+                    box.text = "/chats"
+                    await pilot.press("enter")
+                    await pilot.pause(0.4)
+                    self.assertTrue(picker.display)
+                    await pilot.press("escape")
+                    await pilot.pause(0.1)
+                    self.assertFalse(picker.display)
+                    self.assertEqual(len(calls), 3)  # list again, no new fetch
             finally:
                 app_module.account_history.list_chats = orig_list
                 app_module.account_history.fetch_conversation = orig_fetch

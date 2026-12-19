@@ -179,7 +179,7 @@ def _history_list(args: argparse.Namespace) -> int:
         cid = str(chat.get("conversationId") or "")
         _print(f"  {index:>2}. {when}  {title}  [{cid}]")
     _print("")
-    _print("Show one with: copilot-tui history show <number|conversationId>")
+    _print("Show one with: copilot-tui chats show <number|conversationId>")
     return 0
 
 
@@ -187,12 +187,12 @@ def _history_show(args: argparse.Namespace) -> int:
     token, oid, tid, tier = _history_identity(args)
     target = str(args.conversation or "").strip()
     if not target:
-        raise CopilotTuiError("Provide a chat number or conversation id: copilot-tui history show <number|id>.")
+        raise CopilotTuiError("Provide a chat number or conversation id: copilot-tui chats show <number|id>.")
     if target.isdigit():
         chats = account_history.list_chats(token, oid, tid, tier)
         index = int(target)
         if not 1 <= index <= len(chats):
-            raise CopilotTuiError(f"No saved chat number {index}. Run 'copilot-tui history list' first.")
+            raise CopilotTuiError(f"No saved chat number {index}. Run 'copilot-tui chats list' first.")
         target = str(chats[index - 1].get("conversationId") or "")
     conversation = account_history.fetch_conversation(token, oid, tid, target, tier)
     messages = account_history.conversation_messages(conversation)
@@ -417,19 +417,19 @@ def _build_parser() -> argparse.ArgumentParser:
     logout = sub.add_parser("logout", help="Remove saved Copilot tokens")
     logout.set_defaults(func=_logout)
 
-    history = sub.add_parser("history", help="Browse saved chats from your Copilot account")
-    history.set_defaults(func=_history_list, json=False, limit=None, tier="auto")
-    hsub = history.add_subparsers(dest="history_command")
-    hist_list = hsub.add_parser("list", help="List saved chats in your Copilot account (default)")
-    hist_list.add_argument("--json", action="store_true")
-    hist_list.add_argument("--limit", type=int, default=None, help="Show at most this many chats")
-    hist_list.add_argument("--tier", choices=["auto", "work", "personal"], default="auto")
-    hist_list.set_defaults(func=_history_list)
-    hist_show = hsub.add_parser("show", help="Show a saved chat by list number or conversation id")
-    hist_show.add_argument("conversation", help="1-based list number from 'history list', or a conversation id")
-    hist_show.add_argument("--json", action="store_true")
-    hist_show.add_argument("--tier", choices=["auto", "work", "personal"], default="auto")
-    hist_show.set_defaults(func=_history_show)
+    chats = sub.add_parser("chats", help="Browse saved chats from your Copilot account")
+    chats.set_defaults(func=_history_list, json=False, limit=None, tier="auto")
+    csub = chats.add_subparsers(dest="chats_command")
+    chats_list = csub.add_parser("list", help="List saved chats in your Copilot account (default)")
+    chats_list.add_argument("--json", action="store_true")
+    chats_list.add_argument("--limit", type=int, default=None, help="Show at most this many chats")
+    chats_list.add_argument("--tier", choices=["auto", "work", "personal"], default="auto")
+    chats_list.set_defaults(func=_history_list)
+    chats_show = csub.add_parser("show", help="Show a saved chat by list number or conversation id")
+    chats_show.add_argument("conversation", help="1-based list number from 'chats list', or a conversation id")
+    chats_show.add_argument("--json", action="store_true")
+    chats_show.add_argument("--tier", choices=["auto", "work", "personal"], default="auto")
+    chats_show.set_defaults(func=_history_show)
 
     ask = sub.add_parser("ask", help="One-shot non-interactive prompt (streams the answer to stdout)")
     ask.add_argument("prompt", nargs="*")

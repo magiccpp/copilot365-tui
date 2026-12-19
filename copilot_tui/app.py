@@ -15,7 +15,8 @@ from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
-from textual.widgets import Button, Input, Markdown, Static, TextArea
+from textual.widgets import Button, Input, Markdown, OptionList, Static, TextArea
+from textual.widgets.option_list import Option
 
 from .auth import AuthManager, begin_browser_login, complete_browser_login, save_auth_url
 from .client import stream_turn
@@ -55,6 +56,14 @@ Screen {
     width: 10;
     margin-left: 1;
 }
+#chat-picker {
+    display: none;
+    height: 12;
+    margin: 0 1;
+    border: solid #334155;
+    background: #0f172a;
+    color: #e2e8f0;
+}
 #hint {
     height: 1;
     padding: 0 1;
@@ -64,8 +73,9 @@ Screen {
 """
 
 HELP_TEXT = (
-    "Commands: /new starts a fresh temporary chat; /history shows the prompts and replies in this chat; "
-    "/chats lists saved chats from your Copilot account; /open <number|id> loads one read-only; "
+    "Commands: /new starts a fresh temporary chat; "
+    "/chats opens a picker of saved chats from your Copilot account — move with ↑/↓, Enter opens read-only, Esc cancels; "
+    "/open <number|id> loads a saved chat directly; "
     "/status shows the signed-in account, "
     "session expiry, and current chat id; /copy copies the last Copilot reply to the clipboard "
     "(OSC 52, works over SSH when the terminal allows it); /help shows this help; "
@@ -107,6 +117,7 @@ class CopilotTuiApp(App[None]):
     BINDINGS = [
         Binding("ctrl+n", "new_chat", "New chat"),
         Binding("ctrl+q", "quit_app", "Quit"),
+        Binding("escape", "close_chat_picker", "Close picker", show=False),
     ]
 
     def __init__(
@@ -145,18 +156,20 @@ class CopilotTuiApp(App[None]):
             f"{who}  \n{self._tier_label()}\n\n"
             "Type a message below and press **Enter** to send (**Shift+Enter** for a new line).  \n"
             "This TUI uses temporary Copilot chats (`disableMemory`) so prompts do not appear in your recent chat history.\n\n"
-            "`/help` shows commands.  `/history` lists this chat's turns.  `/chats` lists saved account chats; `/open <n>` loads one.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
+            "`/help` shows commands.  `/chats` picks a saved account chat (↑/↓ + Enter).  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
         )
 
     def compose(self) -> ComposeResult:
         yield Static(Text(""), id="topbar")
         yield Markdown(self._welcome_markdown(), id="transcript")
+        yield OptionList(id="chat-picker")
         with Horizontal(id="composer"):
             yield Composer(placeholder="Ask Copilot…  (Shift+Enter = new line)", id="prompt")
             yield Button("Send", id="send", variant="primary")
         yield Static(Text("Enter send  ·  Shift+Enter new line  ·  Ctrl+N new chat  ·  Ctrl+Q quit  ·  /help commands"), id="hint")
 
     def on_mount(self) -> None:
+        self.query_one("#chat-picker", OptionList).display = False
         self._update_topbar()
         self.query_one("#prompt", Composer).focus()
 
@@ -264,25 +277,6 @@ class CopilotTuiApp(App[None]):
             self._add_system(HELP_TEXT)
             await self._refresh_transcript(force=True)
             return
-        if command == "history":
-            if not self.turns:
-                self._add_system("No history yet in this chat — ask Copilot something first.")
-            else:
-                lines = [f"History — {len(self.turns)} turn{'s' if len(self.turns) != 1 else ''} in this chat:"]
-                for index, turn in enumerate(self.turns, start=1):
-                    user = " ".join(str(turn.get("user") or "").split())
-                    answer = " ".join(str(turn.get("answer") or "").split())
-                    if len(user) > 160:
-                        user = user[:157] + "…"
-                    if len(answer) > 240:
-                        answer = answer[:237] + "…"
-                    lines.append(f"{index}. You: {user or '(empty prompt)'}")
-                    lines.append(f"   Copilot: {answer or '(no reply yet)'}")
-                    if turn.get("status"):
-                        lines.append(f"   Status: {turn['status']}")
-                self._add_system("  \n".join(lines))
-            await self._refresh_transcript(force=True)
-            return
         if command == "chats":
             await self._load_account_chats()
             return
@@ -336,6 +330,39 @@ class CopilotTuiApp(App[None]):
         tier = self.tier or record.get("profile") or "work"
         return token, oid, tid, tier
 
+    def _show_chat_picker(self) -> None:
+        picker = self.query_one("#chat-picker", OptionList)
+        picker.clear_options()
+        for index, chat in enumerate(self.account_chats, start=1):
+            when = account_history.format_time(chat.get("updateTimeUtc") or chat.get("createTimeUtc"))
+            title = account_history.chat_title(chat)
+            picker.add_option(Option(f"{index}. {when}  {title}".strip(), id=str(chat.get("conversationId") or "")))
+        picker.border_title = "Saved chats — ↑/↓ move · Enter open · Esc cancel"
+        if self.account_chats:
+            picker.highlighted = 0
+        picker.display = True
+        picker.focus()
+
+    def _hide_chat_picker(self, *, focus_prompt: bool = True) -> None:
+        picker = self.query_one("#chat-picker", OptionList)
+        if picker.display:
+            picker.display = False
+        if focus_prompt and not self._busy:
+            self.query_one("#prompt", Composer).focus()
+
+    def action_close_chat_picker(self) -> None:
+        self._hide_chat_picker()
+
+    @on(OptionList.OptionSelected, "#chat-picker")
+    async def _chat_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        cid = str(event.option.id or "")
+        self._hide_chat_picker(focus_prompt=False)
+        if cid:
+            await self._open_conversation(cid)
+        else:
+            self._hide_chat_picker()
+
     async def _load_account_chats(self, announce: bool = True) -> bool:
         try:
             token, oid, tid, tier = await asyncio.to_thread(self._history_identity_sync)
@@ -346,22 +373,31 @@ class CopilotTuiApp(App[None]):
             return False
         self.account_chats = chats
         if not chats:
+            self._hide_chat_picker()
             self._add_system("No saved chats found in your Copilot account. (TUI temporary chats are not saved.)")
         elif announce:
-            lines = [f"Saved chats in your Copilot account ({len(chats)}):"]
-            for index, chat in enumerate(chats, start=1):
-                when = account_history.format_time(chat.get("updateTimeUtc") or chat.get("createTimeUtc"))
-                title = account_history.chat_title(chat)
-                lines.append(f"{index}. {when}  {title}".strip())
-            lines.append("Use /open <number> to view one (read-only).")
-            self._add_system("  \n".join(lines))
+            self._show_chat_picker()
+            return True
         await self._refresh_transcript(force=True)
         return True
+
+    async def _open_conversation(self, cid: str) -> None:
+        try:
+            token, oid, tid, tier = await asyncio.to_thread(self._history_identity_sync)
+            conversation = await asyncio.to_thread(account_history.fetch_conversation, token, oid, tid, cid, tier)
+        except (AuthError, CopilotError) as exc:
+            self._add_system(f"Could not load saved chat: {exc}")
+            await self._refresh_transcript(force=True)
+            self._hide_chat_picker()
+            return
+        self.viewed_chat = conversation
+        await self._refresh_transcript(force=True)
+        self._hide_chat_picker()
 
     async def _open_account_chat(self, target: str) -> None:
         target = target.strip()
         if not target:
-            self._add_system("Usage: `/open <number|conversationId>` — run `/chats` first to list saved chats.")
+            self._add_system("Usage: `/open <number|conversationId>` — run `/chats` first to pick a saved chat.")
             await self._refresh_transcript(force=True)
             return
         cid = target
@@ -371,25 +407,21 @@ class CopilotTuiApp(App[None]):
                     return
             index = int(target)
             if not 1 <= index <= len(self.account_chats):
-                self._add_system(f"No saved chat number {index}. Run `/chats` to list saved chats.")
+                self._add_system(f"No saved chat number {index}. Run `/chats` to pick a saved chat.")
                 await self._refresh_transcript(force=True)
                 return
             cid = str(self.account_chats[index - 1].get("conversationId") or "")
-        try:
-            token, oid, tid, tier = await asyncio.to_thread(self._history_identity_sync)
-            conversation = await asyncio.to_thread(account_history.fetch_conversation, token, oid, tid, cid, tier)
-        except (AuthError, CopilotError) as exc:
-            self._add_system(f"Could not load saved chat: {exc}")
-            await self._refresh_transcript(force=True)
-            return
-        self.viewed_chat = conversation
-        await self._refresh_transcript(force=True)
+        await self._open_conversation(cid)
 
     def _reset_conversation(self) -> None:
         self.conversation = None
         self.turns = []
         self.system_messages = []
         self.viewed_chat = None
+        try:
+            self._hide_chat_picker()
+        except Exception:
+            pass
 
     def action_new_chat(self) -> None:
         if self._busy:
