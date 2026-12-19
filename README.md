@@ -137,6 +137,8 @@ copilot-tui ask "Reply with exactly: HELLO"
 copilot-tui ask --json "What is 2+2?"
 copilot-tui status
 copilot-tui logout
+copilot-tui history list [--json] [--limit N]    # saved chats from the Copilot account
+copilot-tui history show <number|conversationId> [--json]
 ```
 
 TUI keys and commands:
@@ -147,12 +149,18 @@ TUI keys and commands:
 - Ctrl+Q — quit
 - `/new` — clear current conversation and start fresh
 - `/history` — list the prompts and replies in the current chat (numbered, truncated previews)
+- `/chats` — list saved chats from the Copilot account (from the web/app client)
+- `/open <number|conversationId>` — load a saved account chat into the transcript read-only
 - `/status` — account, mode, token expiry, current conversation id
 - `/copy` — copy the last Copilot reply to the clipboard (OSC 52)
 - `/help` — commands
 - `/quit` / `/exit` — leave
 
-TUI replies are temporary (`disableMemory=1` in the ChatHub URL), matching the community protocol implementation; prompts should not appear in Copilot's recent chat list. `copilot-tui ask` is also temporary and one-shot.
+TUI replies are temporary (`disableMemory=1` in the ChatHub URL), matching the community protocol implementation; prompts should not appear in Copilot's recent chat list. `copilot-tui ask` is also temporary and one-shot. Account saved chats (from the normal web/app client) are listed/read via `/chats`, `/open`, and `copilot-tui history ...`:
+
+- `GET https://substrate.office.com/m365Copilot/GetChats?request=<json>&variants=<flags>` paginated with `syncState`; `GET https://substrate.office.com/m365Copilot/GetConversation?request=<json>` for one chat's messages.
+- Auth: the existing Sydney token in the `Authorization: Bearer` header plus account headers `x-anchormailbox: Oid:<oid>@<tid>`, `x-routingparameter-sessionkey: <oid>`, `x-clientrequestid`, `x-scenario`. The scenario must match the tier: personal `OfficeWebPaidConsumerCopilot` (verified live), work `officeweb` with `OfficeWebIncludedCopilot` fallback on 403. No extra login or scope is needed.
+- Internal message types (`Suggestion`, `Internal*`, etc.) and `system`/non-user/bot authors are filtered out. `/open` is read-only: it does not continue the saved conversation and is cleared by `/new` or sending a new prompt.
 
 ## How authentication works
 
@@ -188,7 +196,7 @@ cd ~/copilot365-tui
 python -m unittest discover -s tests -v
 ```
 
-**18 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
+**28 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`, `test_app_history.py`, `test_history.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
 
 ## Repository layout
 
@@ -197,12 +205,16 @@ copilot_tui/
   auth.py       device-code login, FOCI exchange, token storage/refresh
   protocol.py   Chathub URL/invocation/frame helpers and profile constants
   client.py     async websocket turn streaming and error sanitisation
+  history.py    saved account chats (Substrate GetChats/GetConversation)
   app.py        Textual TUI
-  cli.py        login/status/logout/ask/run commands
+  cli.py        login/status/logout/ask/run/history commands
   errors.py     safe user-facing exceptions
 tests/
   test_auth.py
   test_protocol.py
+  test_browser_login_app.py
+  test_app_history.py
+  test_history.py
 pyproject.toml
 ```
 

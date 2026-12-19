@@ -19,6 +19,7 @@ from textual.widgets import Button, Input, Markdown, Static, TextArea
 
 from .auth import AuthManager, begin_browser_login, complete_browser_login, save_auth_url
 from .client import stream_turn
+from . import history as account_history
 from .errors import AuthError, CopilotError
 from .protocol import Conversation
 
@@ -64,6 +65,7 @@ Screen {
 
 HELP_TEXT = (
     "Commands: /new starts a fresh temporary chat; /history shows the prompts and replies in this chat; "
+    "/chats lists saved chats from your Copilot account; /open <number|id> loads one read-only; "
     "/status shows the signed-in account, "
     "session expiry, and current chat id; /copy copies the last Copilot reply to the clipboard "
     "(OSC 52, works over SSH when the terminal allows it); /help shows this help; "
@@ -124,6 +126,8 @@ class CopilotTuiApp(App[None]):
         self.conversation: Conversation | None = None
         self.turns: list[dict[str, Any]] = []
         self.system_messages: list[str] = []
+        self.account_chats: list[dict[str, Any]] = []
+        self.viewed_chat: dict[str, Any] | None = None
         self._busy = False
         self._last_render = 0.0
 
@@ -141,7 +145,7 @@ class CopilotTuiApp(App[None]):
             f"{who}  \n{self._tier_label()}\n\n"
             "Type a message below and press **Enter** to send (**Shift+Enter** for a new line).  \n"
             "This TUI uses temporary Copilot chats (`disableMemory`) so prompts do not appear in your recent chat history.\n\n"
-            "`/help` shows commands.  `/history` lists this chat's turns.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
+            "`/help` shows commands.  `/history` lists this chat's turns.  `/chats` lists saved account chats; `/open <n>` loads one.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
         )
 
     def compose(self) -> ComposeResult:
@@ -172,6 +176,24 @@ class CopilotTuiApp(App[None]):
             for message in self.system_messages:
                 quoted = "\n".join(f"> {line}" for line in message.splitlines()) if message else ">"
                 chunks.append(quoted)
+        if self.viewed_chat:
+            chunks.append("---")
+            conv = self.viewed_chat
+            title = account_history.chat_title(conv, limit=200)
+            when = account_history.format_time(conv.get("createTimeUtc"))
+            chunks.append(f"## Saved chat: {title}")
+            cid = str(conv.get("conversationId") or "")
+            meta = "_Read-only view" + (f" · {when}" if when else "") + (f" · `{cid}`" if cid else "") + "_"
+            chunks.append(meta)
+            messages = account_history.conversation_messages(conv)
+            if not messages:
+                chunks.append("_(no visible messages in this saved chat)_")
+            for message in messages:
+                text = str(message.get("text") or "").strip()
+                if message.get("author") == "user":
+                    chunks.append("### You\n\n" + text.replace("\n", "  \n"))
+                else:
+                    chunks.append("### Copilot\n\n" + text)
         for turn in self.turns:
             chunks.append("---")
             user = str(turn.get("user") or "").strip()
@@ -261,6 +283,12 @@ class CopilotTuiApp(App[None]):
                 self._add_system("  \n".join(lines))
             await self._refresh_transcript(force=True)
             return
+        if command == "chats":
+            await self._load_account_chats()
+            return
+        if command == "open":
+            await self._open_account_chat(parts[1] if len(parts) > 1 else "")
+            return
         if command == "status":
             status = self.auth.status()
             remaining = int(status.get("expiresInSeconds") or 0)
@@ -272,7 +300,7 @@ class CopilotTuiApp(App[None]):
                 f"Session token: expires in {minutes} min (auto-refresh on use)  \n"
                 f"Token store: {status.get('store')}  \n"
                 f"Conversation: {conv}  \n"
-                f"History: temporary / disableMemory"
+                f"History: temporary / disableMemory (account saved chats: /chats)"
             )
             await self._refresh_transcript(force=True)
             return
@@ -298,10 +326,70 @@ class CopilotTuiApp(App[None]):
         self.notify(f"Unknown command /{command}. Type /help.", title="Copilot 365", severity="warning")
         self.query_one("#prompt", Composer).focus()
 
+    def _history_identity_sync(self) -> tuple[str, str, str, str]:
+        token, record = self.auth.get_access_token()
+        account = record.get("account") or {}
+        oid = str(account.get("oid") or "")
+        tid = str(account.get("tid") or "")
+        if not oid or not tid:
+            raise AuthError("Saved Copilot session is missing account routing information. Run 'copilot-tui login' again.")
+        tier = self.tier or record.get("profile") or "work"
+        return token, oid, tid, tier
+
+    async def _load_account_chats(self, announce: bool = True) -> bool:
+        try:
+            token, oid, tid, tier = await asyncio.to_thread(self._history_identity_sync)
+            chats = await asyncio.to_thread(account_history.list_chats, token, oid, tid, tier)
+        except (AuthError, CopilotError) as exc:
+            self._add_system(f"Could not load saved chats: {exc}")
+            await self._refresh_transcript(force=True)
+            return False
+        self.account_chats = chats
+        if not chats:
+            self._add_system("No saved chats found in your Copilot account. (TUI temporary chats are not saved.)")
+        elif announce:
+            lines = [f"Saved chats in your Copilot account ({len(chats)}):"]
+            for index, chat in enumerate(chats, start=1):
+                when = account_history.format_time(chat.get("updateTimeUtc") or chat.get("createTimeUtc"))
+                title = account_history.chat_title(chat)
+                lines.append(f"{index}. {when}  {title}".strip())
+            lines.append("Use /open <number> to view one (read-only).")
+            self._add_system("  \n".join(lines))
+        await self._refresh_transcript(force=True)
+        return True
+
+    async def _open_account_chat(self, target: str) -> None:
+        target = target.strip()
+        if not target:
+            self._add_system("Usage: `/open <number|conversationId>` — run `/chats` first to list saved chats.")
+            await self._refresh_transcript(force=True)
+            return
+        cid = target
+        if target.isdigit():
+            if not self.account_chats:
+                if not await self._load_account_chats(announce=False):
+                    return
+            index = int(target)
+            if not 1 <= index <= len(self.account_chats):
+                self._add_system(f"No saved chat number {index}. Run `/chats` to list saved chats.")
+                await self._refresh_transcript(force=True)
+                return
+            cid = str(self.account_chats[index - 1].get("conversationId") or "")
+        try:
+            token, oid, tid, tier = await asyncio.to_thread(self._history_identity_sync)
+            conversation = await asyncio.to_thread(account_history.fetch_conversation, token, oid, tid, cid, tier)
+        except (AuthError, CopilotError) as exc:
+            self._add_system(f"Could not load saved chat: {exc}")
+            await self._refresh_transcript(force=True)
+            return
+        self.viewed_chat = conversation
+        await self._refresh_transcript(force=True)
+
     def _reset_conversation(self) -> None:
         self.conversation = None
         self.turns = []
         self.system_messages = []
+        self.viewed_chat = None
 
     def action_new_chat(self) -> None:
         if self._busy:
@@ -324,6 +412,7 @@ class CopilotTuiApp(App[None]):
         if self._busy:
             return
         self._busy = True
+        self.viewed_chat = None
         turn: dict[str, Any] = {"user": text, "answer": "", "status": "Thinking…"}
         self.turns.append(turn)
         input_widget = self.query_one("#prompt", Composer)

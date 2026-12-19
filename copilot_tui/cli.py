@@ -12,6 +12,7 @@ from .auth import BOOTSTRAPS, PROFILES, AuthManager, begin_browser_login, bootst
 from .errors import AuthError, CopilotTuiError
 from .client import stream_turn
 from .protocol import normalize_locale, normalize_time_zone
+from . import history as account_history
 
 VERSION = "0.1.0"
 
@@ -129,6 +130,100 @@ def _login(args: argparse.Namespace) -> int:
     if actual != profile:
         _print(f"Note: requested profile was {profile}, but Microsoft's token identifies this as {actual}; using {actual}.", err=True)
     _print("Tokens saved to the private local store. Start the TUI with: copilot-tui")
+    return 0
+
+
+def _history_identity(args: argparse.Namespace) -> tuple[str, str, str, str]:
+    manager = AuthManager()
+    token, record = manager.get_access_token()
+    account = record.get("account") or {}
+    oid = str(account.get("oid") or "")
+    tid = str(account.get("tid") or "")
+    tier = getattr(args, "tier", "auto")
+    if tier == "auto":
+        tier = record.get("profile") or "work"
+    if not oid or not tid:
+        raise AuthError("Saved Copilot session is missing account routing information. Run 'copilot-tui login' again.")
+    return token, oid, tid, tier
+
+
+def _history_list(args: argparse.Namespace) -> int:
+    token, oid, tid, tier = _history_identity(args)
+    chats = account_history.list_chats(token, oid, tid, tier)
+    limit = getattr(args, "limit", None)
+    if limit:
+        chats = chats[: max(0, int(limit))]
+    if getattr(args, "json", False):
+        payload = {
+            "total": len(chats),
+            "chats": [
+                {
+                    "conversationId": str(chat.get("conversationId") or ""),
+                    "title": account_history.chat_title(chat, limit=500),
+                    "createTimeUtc": chat.get("createTimeUtc"),
+                    "updateTimeUtc": chat.get("updateTimeUtc"),
+                    "preview": chat.get("preview"),
+                }
+                for chat in chats
+            ],
+        }
+        _print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if not chats:
+        _print("No saved chats found in your Copilot account. (TUI temporary chats are not saved.)")
+        return 0
+    _print(f"Saved Copilot chats in your account ({len(chats)}):")
+    for index, chat in enumerate(chats, start=1):
+        when = account_history.format_time(chat.get("updateTimeUtc") or chat.get("createTimeUtc"))
+        title = account_history.chat_title(chat)
+        cid = str(chat.get("conversationId") or "")
+        _print(f"  {index:>2}. {when}  {title}  [{cid}]")
+    _print("")
+    _print("Show one with: copilot-tui history show <number|conversationId>")
+    return 0
+
+
+def _history_show(args: argparse.Namespace) -> int:
+    token, oid, tid, tier = _history_identity(args)
+    target = str(args.conversation or "").strip()
+    if not target:
+        raise CopilotTuiError("Provide a chat number or conversation id: copilot-tui history show <number|id>.")
+    if target.isdigit():
+        chats = account_history.list_chats(token, oid, tid, tier)
+        index = int(target)
+        if not 1 <= index <= len(chats):
+            raise CopilotTuiError(f"No saved chat number {index}. Run 'copilot-tui history list' first.")
+        target = str(chats[index - 1].get("conversationId") or "")
+    conversation = account_history.fetch_conversation(token, oid, tid, target, tier)
+    messages = account_history.conversation_messages(conversation)
+    title = account_history.chat_title(conversation, limit=200)
+    if getattr(args, "json", False):
+        _print(json.dumps({
+            "conversationId": str(conversation.get("conversationId") or target),
+            "title": title,
+            "createTimeUtc": conversation.get("createTimeUtc"),
+            "updateTimeUtc": conversation.get("updateTimeUtc"),
+            "messages": [
+                {
+                    "author": m.get("author"),
+                    "text": m.get("text") or "",
+                    "createdAt": m.get("createdAt"),
+                    "messageType": m.get("messageType"),
+                    "contentOrigin": m.get("contentOrigin"),
+                }
+                for m in messages
+            ],
+        }, ensure_ascii=False, indent=2))
+        return 0
+    when = account_history.format_time(conversation.get("createTimeUtc"))
+    _print(title)
+    _print(f"Conversation: {conversation.get('conversationId') or target}" + (f"  ·  Created: {when}" if when else "") + f"  ·  {len(messages)} messages")
+    for message in messages:
+        role = "You" if message.get("author") == "user" else "Copilot"
+        text = str(message.get("text") or "").strip()
+        _print("")
+        _print(f"{role}:")
+        _print(text)
     return 0
 
 
@@ -321,6 +416,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
     logout = sub.add_parser("logout", help="Remove saved Copilot tokens")
     logout.set_defaults(func=_logout)
+
+    history = sub.add_parser("history", help="Browse saved chats from your Copilot account")
+    history.set_defaults(func=_history_list, json=False, limit=None, tier="auto")
+    hsub = history.add_subparsers(dest="history_command")
+    hist_list = hsub.add_parser("list", help="List saved chats in your Copilot account (default)")
+    hist_list.add_argument("--json", action="store_true")
+    hist_list.add_argument("--limit", type=int, default=None, help="Show at most this many chats")
+    hist_list.add_argument("--tier", choices=["auto", "work", "personal"], default="auto")
+    hist_list.set_defaults(func=_history_list)
+    hist_show = hsub.add_parser("show", help="Show a saved chat by list number or conversation id")
+    hist_show.add_argument("conversation", help="1-based list number from 'history list', or a conversation id")
+    hist_show.add_argument("--json", action="store_true")
+    hist_show.add_argument("--tier", choices=["auto", "work", "personal"], default="auto")
+    hist_show.set_defaults(func=_history_show)
 
     ask = sub.add_parser("ask", help="One-shot non-interactive prompt (streams the answer to stdout)")
     ask.add_argument("prompt", nargs="*")
