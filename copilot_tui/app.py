@@ -381,6 +381,10 @@ Screen {
     width: 14;
     margin: 0 1 1 1;
 }
+#login-copy {
+    width: 14;
+    margin: 0 1 1 1;
+}
 #login-status {
     height: 3;
     padding: 0 1;
@@ -426,7 +430,9 @@ class BrowserLoginApp(App[bool]):
         )
         yield Static(Text(""), id="login-status")
         yield Input(placeholder="Paste nativeclient callback URL…", id="callback")
-        yield Button("Sign in", id="login-send", variant="primary")
+        with Horizontal():
+            yield Button("Copy URL", id="login-copy")
+            yield Button("Sign in", id="login-send", variant="primary")
 
     def on_mount(self) -> None:
         self.query_one("#callback", Input).focus()
@@ -443,6 +449,16 @@ class BrowserLoginApp(App[bool]):
     async def _send_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         await self._submit()
+
+    @on(Button.Pressed, "#login-copy")
+    async def _copy_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        # Terminal mouse selection does not work while a Textual app owns
+        # the mouse, and the URL wraps mid-token anyway. OSC 52 (via
+        # copy_to_clipboard) asks the terminal itself to set the clipboard.
+        self.copy_to_clipboard(self.attempt.url)
+        status = self.query_one("#login-status", Static)
+        status.update(Text("Authorize URL copied to the clipboard (OSC 52) — paste it into Chrome's address bar with Ctrl+V. If nothing copied, your terminal does not support OSC 52; use Ctrl+Shift+C in Windows Terminal or run the TUI outside tmux."))
 
     async def _submit(self) -> None:
         if self._busy:
