@@ -206,7 +206,7 @@ def _history_show(args: argparse.Namespace) -> int:
             "messages": [
                 {
                     "author": m.get("author"),
-                    "text": m.get("text") or "",
+                    "text": account_history.message_text(m),
                     "createdAt": m.get("createdAt"),
                     "messageType": m.get("messageType"),
                     "contentOrigin": m.get("contentOrigin"),
@@ -220,7 +220,7 @@ def _history_show(args: argparse.Namespace) -> int:
     _print(f"Conversation: {conversation.get('conversationId') or target}" + (f"  ·  Created: {when}" if when else "") + f"  ·  {len(messages)} messages")
     for message in messages:
         role = "You" if message.get("author") == "user" else "Copilot"
-        text = str(message.get("text") or "").strip()
+        text = account_history.message_text(message).strip()
         _print("")
         _print(f"{role}:")
         _print(text)

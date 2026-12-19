@@ -232,6 +232,54 @@ def fetch_conversation(
     return body
 
 
+def _collect_adaptive_card_text(node: Any, parts: list[str]) -> None:
+    if isinstance(node, str):
+        stripped = node.strip()
+        if stripped and "{" not in stripped[:1]:
+            parts.append(stripped)
+        return
+    if isinstance(node, list):
+        for child in node:
+            _collect_adaptive_card_text(child, parts)
+        return
+    if not isinstance(node, dict):
+        return
+    text = node.get("text")
+    if isinstance(text, str) and text.strip():
+        parts.append(text.strip())
+    facts = node.get("facts")
+    if isinstance(facts, list):
+        for fact in facts:
+            if isinstance(fact, dict):
+                title = str(fact.get("title") or "").strip()
+                value = str(fact.get("value") or "").strip()
+                if title or value:
+                    parts.append(f"{title}: {value}".strip(": ") if title and value else (title or value))
+    # Only content-bearing containers; actions/buttons are UI chrome.
+    for key in ("body", "inlines", "columns", "items", "entries"):
+        child = node.get(key)
+        if isinstance(child, (list, dict, str)):
+            _collect_adaptive_card_text(child, parts)
+
+
+def message_text(message: dict[str, Any]) -> str:
+    """Full visible text of a saved message.
+
+    Copilot replies are often stored with an empty ``text`` and the answer
+    inside ``adaptiveCards`` (TextBlock bodies). Fall back to extracting
+    every text-bearing element of the card so the whole answer is shown.
+    """
+    text = message.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    cards = message.get("adaptiveCards")
+    if not cards:
+        return ""
+    parts: list[str] = []
+    _collect_adaptive_card_text(cards, parts)
+    return "\n\n".join(part for part in parts if part).strip()
+
+
 def is_visible_message(message: Any) -> bool:
     if not isinstance(message, dict):
         return False
@@ -239,9 +287,7 @@ def is_visible_message(message: Any) -> bool:
         return False
     if message.get("messageType") in SKIP_MESSAGE_TYPES:
         return False
-    text = message.get("text")
-    cards = message.get("adaptiveCards")
-    return (isinstance(text, str) and bool(text.strip())) or bool(cards)
+    return bool(message_text(message))
 
 
 def conversation_messages(conversation: dict[str, Any]) -> list[dict[str, Any]]:

@@ -150,6 +150,7 @@ TUI keys and commands:
 - `/new` — clear current conversation and start fresh
 - `/chats` — open an interactive picker of saved chats from the Copilot account; move with ↑/↓, Enter opens read-only, Esc cancels
 - `/open <number|conversationId>` — load a saved account chat directly
+- In a loaded saved chat (transcript focused): `j`/`k` or ↑/↓ scroll a line, `Ctrl+D`/`Ctrl+U` half a page, `PgUp`/`PgDn` (or `Space`/`b`) a page, `g`/`G` top/bottom; `i`, Enter, or Esc returns to the prompt (Esc in the prompt goes back to the transcript). Saved-chat replies stored as `adaptiveCards` (empty `text`) are extracted in full.
 - `/status` — account, mode, token expiry, current conversation id
 - `/copy` — copy the last Copilot reply to the clipboard (OSC 52)
 - `/help` — commands
@@ -195,7 +196,7 @@ cd ~/copilot365-tui
 python -m unittest discover -s tests -v
 ```
 
-**27 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`, `test_app_history.py`, `test_history.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
+**28 tests pass** (`test_auth.py`, `test_protocol.py`, `test_browser_login_app.py`, `test_app_history.py`, `test_history.py`). These are offline tests with fake HTTP responses and frame fixtures; they do not contain real tokens.
 
 ## Repository layout
 

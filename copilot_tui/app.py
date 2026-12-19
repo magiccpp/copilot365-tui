@@ -40,6 +40,8 @@ Screen {
     padding: 0 2;
     background: #0b1220;
     scrollbar-size: 1 1;
+    overflow-y: auto;
+    overflow-x: auto;
 }
 #composer {
     height: 3;
@@ -82,6 +84,60 @@ HELP_TEXT = (
     "/quit or /exit leaves. "
     "Ctrl+N = new chat, Ctrl+Q = quit. Enter sends a message; Shift+Enter inserts a newline."
 )
+
+
+DEFAULT_HINT = "Enter send  ·  Shift+Enter new line  ·  Ctrl+N new chat  ·  Ctrl+Q quit  ·  /help commands"
+SAVED_CHAT_HINT = "Saved chat — j/k scroll · Ctrl+D/U half-page · g/G top/bottom · PgUp/PgDn · i/Enter/Esc to prompt"
+
+
+class TranscriptView(Markdown):
+    """Scrollable transcript with Vim-like navigation while focused."""
+
+    can_focus = True
+    BINDINGS = [
+        Binding("j", "line_down", show=False),
+        Binding("down", "line_down", show=False),
+        Binding("k", "line_up", show=False),
+        Binding("up", "line_up", show=False),
+        Binding("pagedown", "page_down_view", show=False),
+        Binding("space", "page_down_view", show=False),
+        Binding("pageup", "page_up_view", show=False),
+        Binding("b", "page_up_view", show=False),
+        Binding("ctrl+d", "half_down", show=False),
+        Binding("ctrl+u", "half_up", show=False),
+        Binding("g", "top_view", show=False),
+        Binding("G", "bottom_view", show=False),
+        Binding("i", "focus_prompt", show=False),
+        Binding("enter", "focus_prompt", show=False),
+        Binding("escape", "focus_prompt", show=False),
+    ]
+
+    def action_line_down(self) -> None:
+        self.scroll_down(animate=False)
+
+    def action_line_up(self) -> None:
+        self.scroll_up(animate=False)
+
+    def action_page_down_view(self) -> None:
+        self.scroll_page_down(animate=False)
+
+    def action_page_up_view(self) -> None:
+        self.scroll_page_up(animate=False)
+
+    def action_half_down(self) -> None:
+        self.scroll_relative(y=max(1, self.size.height // 2), animate=False)
+
+    def action_half_up(self) -> None:
+        self.scroll_relative(y=-max(1, self.size.height // 2), animate=False)
+
+    def action_top_view(self) -> None:
+        self.scroll_home(animate=False, y_axis=True)
+
+    def action_bottom_view(self) -> None:
+        self.scroll_end(animate=False, y_axis=True)
+
+    def action_focus_prompt(self) -> None:
+        self.app.query_one("#prompt", Composer).focus()
 
 
 class Composer(TextArea):
@@ -162,12 +218,12 @@ class CopilotTuiApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Static(Text(""), id="topbar")
-        yield Markdown(self._welcome_markdown(), id="transcript")
+        yield TranscriptView(self._welcome_markdown(), id="transcript")
         yield OptionList(id="chat-picker")
         with Horizontal(id="composer"):
             yield Composer(placeholder="Ask Copilot…  (Shift+Enter = new line)", id="prompt")
             yield Button("Send", id="send", variant="primary")
-        yield Static(Text("Enter send  ·  Shift+Enter new line  ·  Ctrl+N new chat  ·  Ctrl+Q quit  ·  /help commands"), id="hint")
+        yield Static(Text(DEFAULT_HINT), id="hint")
 
     def on_mount(self) -> None:
         self.query_one("#chat-picker", OptionList).display = False
@@ -203,7 +259,7 @@ class CopilotTuiApp(App[None]):
             if not messages:
                 chunks.append("_(no visible messages in this saved chat)_")
             for message in messages:
-                text = str(message.get("text") or "").strip()
+                text = account_history.message_text(message).strip()
                 if message.get("author") == "user":
                     chunks.append("### You\n\n" + text.replace("\n", "  \n"))
                 else:
@@ -221,19 +277,26 @@ class CopilotTuiApp(App[None]):
                 chunks.append(status_lines)
         return "\n\n".join(chunks)
 
-    async def _refresh_transcript(self, *, force: bool = False) -> None:
+    async def _refresh_transcript(self, *, force: bool = False, scroll_end: bool = True) -> None:
         now = time.monotonic()
         if not force and now - self._last_render < 0.08:
             return
         self._last_render = now
-        widget = self.query_one("#transcript", Markdown)
+        widget = self.query_one("#transcript", TranscriptView)
         try:
             await widget.update(self._render_transcript())
         except Exception:
             # A rendering error must never crash the current network worker.
             return
+        if scroll_end:
+            try:
+                widget.scroll_end(animate=False)
+            except Exception:
+                pass
+
+    def _set_hint(self, text: str = DEFAULT_HINT) -> None:
         try:
-            widget.scroll_end(animate=False)
+            self.query_one("#hint", Static).update(Text(text))
         except Exception:
             pass
 
@@ -352,6 +415,18 @@ class CopilotTuiApp(App[None]):
             self.query_one("#prompt", Composer).focus()
 
     def action_close_chat_picker(self) -> None:
+        picker = self.query_one("#chat-picker", OptionList)
+        if picker.display:
+            self._hide_chat_picker()
+            return
+        if self.viewed_chat is not None:
+            prompt = self.query_one("#prompt", Composer)
+            transcript = self.query_one("#transcript", TranscriptView)
+            if self.focused is prompt:
+                transcript.focus()
+            else:
+                prompt.focus()
+            return
         self._hide_chat_picker()
 
     @on(OptionList.OptionSelected, "#chat-picker")
@@ -392,8 +467,12 @@ class CopilotTuiApp(App[None]):
             self._hide_chat_picker()
             return
         self.viewed_chat = conversation
-        await self._refresh_transcript(force=True)
-        self._hide_chat_picker()
+        self._hide_chat_picker(focus_prompt=False)
+        await self._refresh_transcript(force=True, scroll_end=False)
+        transcript = self.query_one("#transcript", TranscriptView)
+        transcript.scroll_home(animate=False, y_axis=True)
+        transcript.focus()
+        self._set_hint(SAVED_CHAT_HINT)
 
     async def _open_account_chat(self, target: str) -> None:
         target = target.strip()
@@ -419,6 +498,7 @@ class CopilotTuiApp(App[None]):
         self.turns = []
         self.system_messages = []
         self.viewed_chat = None
+        self._set_hint(DEFAULT_HINT)
         try:
             self._hide_chat_picker()
         except Exception:
@@ -446,6 +526,7 @@ class CopilotTuiApp(App[None]):
             return
         self._busy = True
         self.viewed_chat = None
+        self._set_hint(DEFAULT_HINT)
         turn: dict[str, Any] = {"user": text, "answer": "", "status": "Thinking…"}
         self.turns.append(turn)
         input_widget = self.query_one("#prompt", Composer)

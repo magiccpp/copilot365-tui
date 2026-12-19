@@ -118,7 +118,12 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(req["source"], "officeweb")
         self.assertEqual(headers["authorization"], f"Bearer {TOKEN}")
         self.assertFalse(is_visible_message({"author": "system", "text": "x"}))
-        self.assertTrue(is_visible_message({"author": "bot", "adaptiveCards": [{}]}))
+        self.assertFalse(is_visible_message({"author": "bot", "adaptiveCards": [{}]}))
+        card_msg = {"author": "bot", "text": "", "adaptiveCards": [{"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": "Card answer"}]}]}
+        self.assertTrue(is_visible_message(card_msg))
+        from copilot_tui.history import message_text
+        self.assertEqual(message_text(card_msg), "Card answer")
+        self.assertEqual(message_text({"author": "user", "text": "  plain  "}), "plain")
 
     def test_errors_are_safe_and_typed(self):
         session = FakeGetSession([FakeResponse(401, {}), FakeResponse(403, {}), FakeResponse(500, {})])

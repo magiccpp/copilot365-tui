@@ -40,7 +40,7 @@ class ChatsPickerTests(unittest.TestCase):
                     "chatName": "Saved one" if cid == "conv-1" else "Saved two",
                     "messages": [
                         {"author": "user", "text": "old question"},
-                        {"author": "bot", "text": "old answer " + cid},
+                        {"author": "bot", "text": "", "adaptiveCards": [{"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": "old answer " + cid}]}]},
                     ],
                 }
 
@@ -84,6 +84,60 @@ class ChatsPickerTests(unittest.TestCase):
                     await pilot.pause(0.1)
                     self.assertFalse(picker.display)
                     self.assertEqual(len(calls), 3)  # list again, no new fetch
+            finally:
+                app_module.account_history.list_chats = orig_list
+                app_module.account_history.fetch_conversation = orig_fetch
+
+        asyncio.run(run())
+
+    def test_saved_chat_transcript_focus_and_vim_scroll_keys(self):
+        import copilot_tui.app as app_module
+        from copilot_tui.app import TranscriptView
+
+        async def run():
+            orig_list = app_module.account_history.list_chats
+            orig_fetch = app_module.account_history.fetch_conversation
+            app_module.account_history.list_chats = lambda t, o, i, tier: [
+                {"conversationId": "conv-long", "chatName": "Long chat"},
+            ]
+            app_module.account_history.fetch_conversation = lambda t, o, i, cid, tier: {
+                "conversationId": cid,
+                "chatName": "Long chat",
+                "messages": [
+                    {"author": "user", "text": "question"},
+                    {"author": "bot", "text": "\n\n".join(f"line {i}" for i in range(120))},
+                ],
+            }
+            try:
+                app = CopilotTuiApp(FakeAuth(), "personal")
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    box = app.query_one("#prompt", Composer)
+                    box.focus()
+                    box.text = "/chats"
+                    await pilot.press("enter")
+                    await pilot.pause(0.4)
+                    await pilot.press("enter")
+                    await pilot.pause(0.5)
+                    transcript = app.query_one("#transcript", TranscriptView)
+                    self.assertIs(app.focused, transcript)
+                    self.assertGreater(transcript.max_scroll_y, 0)
+                    self.assertEqual(transcript.scroll_y, 0)
+                    await pilot.press("j")
+                    await pilot.pause(0.2)
+                    self.assertGreater(transcript.scroll_y, 0)
+                    await pilot.press("G")
+                    await pilot.pause(0.2)
+                    self.assertEqual(transcript.scroll_y, transcript.max_scroll_y)
+                    await pilot.press("g")
+                    await pilot.pause(0.2)
+                    self.assertEqual(transcript.scroll_y, 0)
+                    await pilot.press("i")
+                    await pilot.pause(0.2)
+                    self.assertIs(app.focused, box)
+                    await pilot.press("escape")
+                    await pilot.pause(0.2)
+                    self.assertIs(app.focused, transcript)
             finally:
                 app_module.account_history.list_chats = orig_list
                 app_module.account_history.fetch_conversation = orig_fetch
