@@ -6,9 +6,11 @@ tested without network access.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 HOST = "substrate.office.com"
 ORIGIN = "https://m365.cloud.microsoft"
@@ -74,6 +76,47 @@ class Conversation:
     conversation_id: str
     session_id: str
     turns: int = 0
+
+
+_LOCALE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
+_SIMPLE_TIME_ZONES = {"UTC", "GMT"}
+
+
+def normalize_locale(value: str | None) -> str:
+    """Return a ``ll-CC``-style locale, falling back to verified ``en-us``.
+
+    ``C``/``POSIX`` locales and malformed values must never reach the wire:
+    the only locale verified live against ChatHub is ``en-us``.
+    """
+    cleaned = str(value or "").strip().split(".")[0].replace("_", "-").lower()
+    if not cleaned or cleaned in ("c", "posix"):
+        return "en-us"
+    return cleaned if _LOCALE_RE.match(cleaned) else "en-us"
+
+
+def normalize_time_zone(value: str | None, offset_minutes: int = 0) -> tuple[str, int]:
+    """Return ``(iana_name, offset_minutes)`` for ChatHub ``locationInfo``.
+
+    ChatHub rejects non-IANA names: a ``time.tzname`` abbreviation such as
+    ``CST``/``CEST`` (what the TUI used to send, live ``InvalidRequest``)
+    is not a zone. Only ``Area/City`` names (or ``UTC``/``GMT``) that load in
+    :mod:`zoneinfo` pass; anything else falls back to ``UTC``/0 so the name
+    and offset stay mutually consistent.
+    """
+    name = str(value or "").strip()
+    if name in _SIMPLE_TIME_ZONES:
+        return name, int(offset_minutes)
+    if "/" not in name:
+        return "UTC", 0
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return "UTC", 0
+    try:
+        offset = int(offset_minutes)
+    except (TypeError, ValueError):
+        offset = 0
+    return name, offset
 
 
 def encode_frame(obj: Any) -> str:
@@ -152,6 +195,8 @@ def build_chat_invocation(
     time_zone: str = "UTC",
     time_zone_offset: int = 0,
 ) -> dict[str, Any]:
+    locale = normalize_locale(locale)
+    time_zone, time_zone_offset = normalize_time_zone(time_zone, time_zone_offset)
     work = tier == "work"
     client_info = {
         "clientAppName": "Office", "clientPlatform": "mcmcopilot-web", "clientEntrypoint": "mcmcopilot-officeweb",

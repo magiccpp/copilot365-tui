@@ -6,12 +6,12 @@ import asyncio
 import json
 import os
 import sys
-import time
 from typing import Any
 
 from .auth import BOOTSTRAPS, PROFILES, AuthManager, bootstrap_for, device_login
 from .errors import AuthError, CopilotTuiError
 from .client import stream_turn
+from .protocol import normalize_locale, normalize_time_zone
 
 VERSION = "0.1.0"
 
@@ -176,17 +176,42 @@ def _ask(args: argparse.Namespace) -> int:
 
 
 def _locale_tag() -> str:
-    value = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en_US.UTF-8").split(".")[0]
-    return value.replace("_", "-").lower() if value and value not in ("C", "POSIX") else "en-us"
+    # System LANG is not trusted here: the verified live path used "en-us",
+    # while deriving the locale from LANG (e.g. sv-SE on the test host) is one of the
+    # two suspects for the TUI's InvalidRequest. Override with
+    # COPILOT_TUI_LOCALE if you know ChatHub accepts your locale.
+    return normalize_locale(os.environ.get("COPILOT_TUI_LOCALE") or "en-us")
+
+
+def _iana_time_zone_name() -> str | None:
+    """Best-effort local IANA name; ``time.tzname`` abbreviations are not IANA."""
+    link = os.path.realpath("/etc/localtime")
+    marker = "zoneinfo/"
+    if marker in link:
+        return link.split(marker, 1)[1] or None
+    try:
+        with open("/etc/timezone", encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        pass
+    from datetime import datetime
+
+    key = getattr(datetime.now().astimezone().tzinfo, "key", None)
+    return key if isinstance(key, str) and key else None
 
 
 def _local_time_zone() -> tuple[str, int]:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    name = os.environ.get("COPILOT_TUI_TIME_ZONE") or _iana_time_zone_name() or "UTC"
+    # normalized first (with offset 0) so an abbreviation falls back to UTC/0
+    name, _ = normalize_time_zone(name)
+    if name == "UTC":
+        return "UTC", 0
     try:
-        is_dst = time.daylight and time.localtime().tm_isdst > 0
-        name = time.tzname[1 if is_dst else 0]
-        tm = time.localtime()
-        offset_minutes = int(getattr(tm, "tm_gmtoff", 0)) // 60 if hasattr(tm, "tm_gmtoff") else -time.timezone // 60
-        return name or "UTC", offset_minutes
+        offset = datetime.now(ZoneInfo(name)).utcoffset()
+        return name, int(offset.total_seconds()) // 60 if offset is not None else 0
     except Exception:
         return "UTC", 0
 

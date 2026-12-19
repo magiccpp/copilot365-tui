@@ -26,7 +26,7 @@ Stopped at the user's request. This is the exact handoff state:
 | Native ChatHub — work context | **Verified live.** A work-context question returned the expected answer, confirming that the work/enterprise invocation settings (`agent=work`, `licenseType=Premium`, enterprise option sets) reach organization grounding. |
 | `copilot-tui ask` CLI | **Verified live on the test host.** Streamed answer and JSON output worked. |
 | Textual TUI launch & layout | **Verified on the test host via tmux.** Top bar, Markdown transcript, input, hint line rendered. |
-| Textual TUI live turn | **Not working at stop.** Submitting a prompt from the TUI caused Copilot to return `type:2 value=InvalidRequest`. `copilot-tui ask` with the same token worked seconds later. Likely cause: the TUI derives the test host's `LANG=sv_SE.UTF-8` → `locale=sv-se` and system timezone name `CST` → `timeZone=CST`, whereas the verified paths used `en-us` + `UTC`/`Asia/Shanghai`. This diagnosis is a hypothesis and was not fixed because work was stopped. |
+| Textual TUI live turn | **Fix implemented, live retest pending.** Submitting a prompt from the TUI caused Copilot to return `type:2 value=InvalidRequest`, while `copilot-tui ask` with the same token worked. The TUI was the only path deriving `locale` from `LANG` (`sv-se`) and `timeZone` from `time.tzname` (`CST`, not an IANA name); the verified path used `en-us` + `UTC`. The TUI/CLI now defaults to `en-us` and the local IANA zone (via `/etc/localtime`, never the abbreviation), overridable with `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE`, and `protocol.build_chat_invocation` rejects any non-IANA zone with a `UTC`/0 fallback. Offline tests still pass; a live turn from inside the TUI has not yet been re-run, so treat the diagnosis as strongly supported but unconfirmed. |
 | Conversation continuation | Protocol code accepts a returned `Conversation` and reuses `conversationId`/`sessionId` with a fresh socket and `isStartOfSession=false`. Unit-tested protocol shape only; a live second turn was not completed before stop. |
 | Personal Microsoft account | **Not yet verified end-to-end.** See below. |
 | Token refresh after real expiry | Refresh-token exchange logic is implemented and unit-tested with fakes; a live, naturally expired access token was not waited out. |
@@ -166,7 +166,7 @@ pyproject.toml
 
 ## Known gaps / next steps if work resumes
 
-1. Fix the TUI live-turn `InvalidRequest`: pass a valid IANA timezone (for example `UTC` or `Europe/Stockholm`) instead of the abbreviation `CST`, and use a verified locale such as `en-us` rather than system `sv-se`; retest via `tmux capture-pane` on the test host.
+1. ~~Fix the TUI live-turn `InvalidRequest`~~ (code fix done, see status table above; `COPILOT_TUI_LOCALE` / `COPILOT_TUI_TIME_ZONE` override the defaults). Remaining: retest a live turn via `tmux capture-pane` on the test host; if it still returns `InvalidRequest`, capture the exact invocation the TUI sends and diff it field-by-field against the working `ask` invocation.
 2. Complete or revise the personal-account Azure CLI FOCI bootstrap with the personal account; confirm the returned Copilot access token works against the consumer profile, or document that consumer device-code login is not reachable this way.
 3. Live-test a second turn using the returned `Conversation` object, and a naturally expired token refresh.
 4. UI allowances not implemented: multiline composer, file/image attachments, model picker, feedback buttons, copy-to-clipboard over SSH.
