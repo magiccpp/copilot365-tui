@@ -322,6 +322,7 @@ class CopilotTuiApp(App[None]):
 
         try:
             access_token, record = self.auth.get_access_token()
+            account = record.get("account") or {}
             result = await stream_turn(
                 access_token,
                 str(turn["user"]),
@@ -332,6 +333,8 @@ class CopilotTuiApp(App[None]):
                 locale=self.locale,
                 time_zone=self.time_zone,
                 time_zone_offset=self.time_zone_offset,
+                oid=account.get("oid") or None,
+                tid=account.get("tid") or None,
             )
             self.conversation = result.conversation
             turn["answer"] = result.text

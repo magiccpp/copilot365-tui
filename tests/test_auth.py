@@ -11,10 +11,13 @@ from copilot_tui.auth import (
     AuthManager,
     CONSUMER_TENANT,
     account_from_claims,
+    begin_browser_login,
+    complete_browser_login,
     decode_jwt_unverified,
     detect_profile,
     device_login,
     load_tokens,
+    parse_callback_url,
     save_tokens,
     token_store_path,
 )
@@ -123,6 +126,32 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(session.requests[0][1]["client_id"], "d3590ed6-52b3-4102-aeff-aad2292ab01c")
         self.assertIn("graph.microsoft.com/User.Read", session.requests[0][1]["scope"])
         self.assertEqual(session.requests[1][1]["client_id"], "d3590ed6-52b3-4102-aeff-aad2292ab01c")
+
+    def test_browser_login_personal_pkce_flow(self):
+        attempt = begin_browser_login()
+        self.assertIn("client_id=c0ab8ce9-e9a0-42e7-b064-33d422df41f1", attempt.url)
+        self.assertIn("code_challenge=", attempt.url)
+        self.assertIn("nativeclient", attempt.url)
+        access = jwt({"oid": OID, "tid": CONSUMER_TENANT, "exp": int(time.time()) + 3600})
+        id_token = jwt({"oid": OID, "tid": CONSUMER_TENANT, "name": "Family User", "preferred_username": "person@example.com"})
+        callback = f"https://login.microsoftonline.com/common/oauth2/nativeclient?code=auth-code-1&state={attempt.state}"
+        self.assertEqual(parse_callback_url(callback, attempt.state), "auth-code-1")
+        with self.assertRaises(AuthError):
+            parse_callback_url(callback, "wrong-state")
+        session = FakeSession([FakeResponse(200, {"access_token": access, "refresh_token": "browser-rt", "id_token": id_token, "expires_in": 3600})])
+        with tempfile.TemporaryDirectory() as td:
+            record = complete_browser_login(callback, attempt, "personal", home=td, session=session)
+            self.assertEqual(record["profile"], "personal")
+            self.assertEqual(record["bootstrap"], "browser-pkce")
+            self.assertEqual(record["account"]["email"], "person@example.com")
+            self.assertEqual(record["account"]["oid"], OID)
+            self.assertEqual(load_tokens(td)["refresh_token"], "browser-rt")
+        url, data = session.requests[-1]
+        self.assertIn("oauth2/v2.0/token", url)
+        self.assertEqual(data["grant_type"], "authorization_code")
+        self.assertEqual(data["code"], "auth-code-1")
+        self.assertEqual(data["code_verifier"], attempt.verifier)
+        self.assertIn("substrate.office.com/sydney/M365Chat.Read", data["scope"])
 
     def test_missing_refresh_token_reports_clear_error(self):
         session = FakeSession([

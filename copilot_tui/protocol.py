@@ -151,15 +151,31 @@ def build_ws_url(
     conversation_id: str,
     session_id: str,
     session_key: str,
+    oid: str | None = None,
+    tid: str | None = None,
 ) -> str:
-    """Build the Chathub WebSocket URL. Never log this value: it contains a bearer token."""
+    """Build the Chathub WebSocket URL. Never log this value: it contains a bearer token.
+
+    ``oid``/``tid`` may be supplied by the caller (from the stored account
+    record): personal/consumer access tokens can be opaque JWE blobs whose
+    claims cannot be read, unlike enterprise JWTs.
+    """
     import base64
     import json
 
-    payload = access_token.split(".")[1]
-    payload += "=" * (-len(payload) % 4)
-    claims = json.loads(base64.urlsafe_b64decode(payload))
-    if not claims.get("oid") or not claims.get("tid"):
+    claims: dict = {}
+    parts = str(access_token or "").split(".")
+    if len(parts) == 3:
+        try:
+            payload = parts[1]
+            payload += "=" * (-len(payload) % 4)
+            decoded = json.loads(base64.urlsafe_b64decode(payload))
+            claims = decoded if isinstance(decoded, dict) else {}
+        except Exception:
+            claims = {}
+    oid = oid or claims.get("oid")
+    tid = tid or claims.get("tid")
+    if not oid or not tid:
         raise ValueError("Copilot access token is missing oid/tid claims")
     work = tier == "work"
     query = {
@@ -179,7 +195,7 @@ def build_ws_url(
         "scenario": "officeweb" if work else "OfficeWebPaidConsumerCopilot",
         "disableMemory": "1",
     }
-    return f"wss://{HOST}/m365Copilot/Chathub/{claims['oid']}@{claims['tid']}?{urlencode(query)}"
+    return f"wss://{HOST}/m365Copilot/Chathub/{oid}@{tid}?{urlencode(query)}"
 
 
 def build_chat_invocation(

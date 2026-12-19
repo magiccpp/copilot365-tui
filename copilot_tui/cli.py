@@ -8,7 +8,7 @@ import os
 import sys
 from typing import Any
 
-from .auth import BOOTSTRAPS, PROFILES, AuthManager, bootstrap_for, device_login
+from .auth import BOOTSTRAPS, PROFILES, AuthManager, begin_browser_login, bootstrap_for, complete_browser_login, device_login
 from .errors import AuthError, CopilotTuiError
 from .client import stream_turn
 from .protocol import normalize_locale, normalize_time_zone
@@ -38,8 +38,40 @@ def _choose_profile() -> str:
         _print("Please enter 1 or 2.", err=True)
 
 
+def _login_browser(args: argparse.Namespace, profile: str) -> int:
+    attempt = begin_browser_login()
+    _print("")
+    _print("Microsoft 365 Copilot — browser login (auth-code + PKCE)")
+    _print("This is the same sign-in https://m365.cloud.microsoft/chat uses in a real browser.")
+    _print("")
+    _print("  STEP 1  Open this URL in Chrome (any computer/phone/browser):")
+    _print(f"          {attempt.url}")
+    _print("")
+    _print("  STEP 2  Sign in there. The browser will bounce to a 'wrongplace'/nativeclient page — that is expected.")
+    _print("  STEP 3  In that browser tab: F12 -> Network -> Preserve log, find the request")
+    _print("          to 'login.microsoftonline.com/common/oauth2/nativeclient', right-click -> Copy -> Request URL.")
+    _print("  STEP 4  Paste that full nativeclient URL below.")
+    _print("")
+    try:
+        callback = input("Paste nativeclient callback URL: ").strip()
+    except EOFError as exc:
+        raise AuthError("No callback URL was provided.") from exc
+    if not callback:
+        raise AuthError("No callback URL was provided.")
+    record = complete_browser_login(callback, attempt, profile)
+    account = record.get("account") or {}
+    actual = record.get("profile") or profile
+    _print("")
+    _print(f"Signed in as {account.get('name') or 'Microsoft account'}" + (f" <{account.get('email')}>" if account.get("email") else "") + ".")
+    _print(f"Copilot mode: {'Work / school (Work IQ)' if actual == 'work' else 'Personal Microsoft account (consumer Copilot)'}")
+    _print("Tokens saved to the private local store. Start the TUI with: copilot-tui")
+    return 0
+
+
 def _login(args: argparse.Namespace) -> int:
     profile = args.profile or _choose_profile()
+    if getattr(args, "browser", False):
+        return _login_browser(args, profile)
     boot = bootstrap_for(profile, args.bootstrap)
     _print("")
     _print("Microsoft 365 Copilot — device login")
@@ -150,10 +182,12 @@ async def _run_ask(args: argparse.Namespace, prompt: str) -> int:
             printed = answer
 
     tz_name, tz_offset = _local_time_zone()
+    account = record.get("account") or {}
     result = await stream_turn(
         token, prompt, tier, None,
         on_update=on_update, timeout_seconds=args.timeout,
         locale=_locale_tag(), time_zone=tz_name, time_zone_offset=tz_offset,
+        oid=account.get("oid") or None, tid=account.get("tid") or None,
     )
     if args.json:
         _print(json.dumps({
@@ -255,6 +289,7 @@ def _build_parser() -> argparse.ArgumentParser:
     login = sub.add_parser("login", help="Sign in using a Microsoft device code")
     login.add_argument("--profile", choices=PROFILES, help="work (Microsoft 365 Copilot for work) or personal (consumer Microsoft account)")
     login.add_argument("--bootstrap", choices=list(BOOTSTRAPS), help="Override the first-party OAuth bootstrap client")
+    login.add_argument("--browser", action="store_true", help="Browser auth-code PKCE login: open the printed URL in Chrome and paste back the nativeclient callback URL (recommended for personal/family accounts, whose device-code consent Microsoft refuses)")
     login.set_defaults(func=_login)
 
     status = sub.add_parser("status", help="Show the signed-in account and token status")

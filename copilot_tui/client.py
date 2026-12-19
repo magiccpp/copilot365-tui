@@ -85,6 +85,8 @@ async def stream_turn(
     locale: str = "en-us",
     time_zone: str = "UTC",
     time_zone_offset: int = 0,
+    oid: str | None = None,
+    tid: str | None = None,
 ) -> TurnResult:
     """Stream one Copilot turn and return the complete answer.
 
@@ -107,7 +109,7 @@ async def stream_turn(
     session_key = uuid.uuid4().hex
     trace_id = str(uuid.uuid4())
     try:
-        url = build_ws_url(access_token, tier, conv.conversation_id, conv.session_id, session_key)
+        url = build_ws_url(access_token, tier, conv.conversation_id, conv.session_id, session_key, oid=oid, tid=tid)
         invocation = build_chat_invocation(
             clean, tier, conv.conversation_id, conv.session_id, session_key, trace_id,
             is_start_of_session=is_start, locale=locale, time_zone=time_zone, time_zone_offset=time_zone_offset,

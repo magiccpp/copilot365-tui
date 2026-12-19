@@ -54,6 +54,13 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(personal["licenseType"], ["Starter"])
         self.assertEqual(personal["scenario"], ["OfficeWebPaidConsumerCopilot"])
 
+    def test_ws_url_opaque_token_uses_supplied_oid_tid(self):
+        # Personal/consumer access tokens can be opaque JWE blobs.
+        url = urlparse(build_ws_url("opaque.jwe.parts.here.x", "personal", "c", "s", "k", oid=OID, tid=TID))
+        self.assertEqual(url.path, f"/m365Copilot/Chathub/{OID}@{TID}")
+        with self.assertRaises(ValueError):
+            build_ws_url("opaque.jwe.parts.here.x", "personal", "c", "s", "k")
+
     def test_invocation_profiles_and_message(self):
         work = build_chat_invocation("hello", "work", "c", "s", "k", "t", is_start_of_session=True)
         arg = work["arguments"][0]

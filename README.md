@@ -110,9 +110,9 @@ TUI replies are temporary (`disableMemory=1` in the ChatHub URL), matching the c
 
 This is the unconventional part, and it relies on undocumented Microsoft token-family behavior (FOCI = Family of Client IDs):
 
-1. `login --profile work` starts a normal OAuth 2.0 **device authorization grant** with Microsoft's first-party **Office** public client (`d3590ed6-52b3-4102-aeff-aad2292ab01c`) on the `common` authority, requesting the Copilot/Sydney scopes.
+1. `login --profile work` starts a normal OAuth 2.0 **device authorization grant** with Microsoft's first-party **Office** public client on the `common` authority, requesting the Copilot/Sydney scopes.
 2. Microsoft's browser page asks the user to approve the code. the test host polls the token endpoint.
-3. The returned family refresh token is redeemed at the **Copilot web public client** (`c0ab8ce9-e9a0-42e7-b064-33d422df41f1`) for the Sydney chat scopes, yielding an access token with the same `appid` as the Copilot browser session.
+3. The returned family refresh token is redeemed at the **Copilot web public client** for the Sydney chat scopes, yielding an access token with the same `appid` as the Copilot browser session. (The public-client IDs used here are identifiers for Microsoft's first-party apps, not secrets — public clients have no client secret; see `copilot_tui/auth.py`.)
 4. The access token is sent only to `substrate.office.com` in the Chathub WebSocket URL. It is never printed or logged by this code. The refresh token is stored locally with mode 0600 and rotated on refresh.
 
 For a personal account the first step uses the **Microsoft Office** public client (`office-graph`) with `common` + Microsoft Graph `User.Read`, then the same Copilot web exchange; the VS Code public client (`--bootstrap vscode`) is an alternative FOCI member for the same scope. The previous Azure CLI bootstrap is dead twice over: its Graph consent is not pre-authorized for personal accounts (live `invalid_request` above) and Microsoft removed Azure CLI from FOCI in February 2026. Still not confirmed live (see status above).

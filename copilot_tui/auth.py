@@ -21,13 +21,16 @@ appid as the browser's Copilot web session.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import secrets
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
@@ -36,7 +39,15 @@ from .errors import AuthError, AuthExpiredError, NotLoggedInError
 AUTHORITY = "https://login.microsoftonline.com/common"
 DEVICE_CODE_URL = f"{AUTHORITY}/oauth2/v2.0/devicecode"
 TOKEN_URL = f"{AUTHORITY}/oauth2/v2.0/token"
+AUTHORIZE_URL = f"{AUTHORITY}/oauth2/v2.0/authorize"
+# Redirect registered for the Copilot web client. A real browser bounces
+# from here to /common/wrongplace, so the code must be read from the
+# transient nativeclient navigation request (DevTools -> Network).
+BROWSER_REDIRECT_URI = "https://login.microsoftonline.com/common/oauth2/nativeclient"
 
+# Public-client IDs of Microsoft's first-party apps. These are identifiers,
+# not credentials: public clients authenticate with PKCE/device grants and
+# have no client secret, so publishing the IDs does not grant access.
 COPILOT_CLIENT_ID = "c0ab8ce9-e9a0-42e7-b064-33d422df41f1"
 M365_SCOPES = (
     "openid profile offline_access "
@@ -74,6 +85,30 @@ BOOTSTRAPS: dict[str, Bootstrap] = {
         client_id="aebc6443-996d-45c2-90f0-388ff96faa56",
         scope="openid profile offline_access https://graph.microsoft.com/User.Read",
         label="Visual Studio Code",
+    ),
+    "onedrive-sync": Bootstrap(
+        key="onedrive-sync",
+        client_id="ab9b8c07-8f02-4f72-87fa-80105867a763",
+        scope="openid profile offline_access https://graph.microsoft.com/.default",
+        label="Microsoft OneDrive SyncEngine",
+    ),
+    "outlook-mobile": Bootstrap(
+        key="outlook-mobile",
+        client_id="27922004-5251-4030-b22d-91ecd9a37ea4",
+        scope="openid profile offline_access https://graph.microsoft.com/User.Read",
+        label="Outlook Mobile",
+    ),
+    "teams": Bootstrap(
+        key="teams",
+        client_id="1fec8e78-bce4-4aaf-ab1b-5451cc387264",
+        scope="openid profile offline_access https://graph.microsoft.com/User.Read",
+        label="Microsoft Teams",
+    ),
+    "bing": Bootstrap(
+        key="bing",
+        client_id="cf36b471-5b44-428c-9ce7-313bf84528de",
+        scope="openid profile offline_access https://graph.microsoft.com/User.Read",
+        label="Microsoft Bing Search",
     ),
     "azure-cli": Bootstrap(
         key="azure-cli",
@@ -370,6 +405,114 @@ def device_login(
         "access_token": access_token,
         "refresh_token": refresh_token,
         "expires_at": expires_at,
+        "saved_at": int(time.time()),
+    }
+    save_tokens(record, home)
+    return record
+
+
+@dataclass(frozen=True)
+class BrowserLoginAttempt:
+    """State for one browser auth-code (PKCE) login attempt."""
+
+    url: str
+    verifier: str
+    state: str
+
+
+def begin_browser_login() -> BrowserLoginAttempt:
+    """Build the authorize URL a real browser uses for the Copilot web client.
+
+    This is the same flow https://m365.cloud.microsoft/chat uses (auth code
+    + PKCE against client ``c0ab8ce9-…``), so it works for account types
+    whose consent the device-code/FOCI bootstraps cannot obtain (notably
+    personal/family Microsoft accounts). The user opens ``url`` in any
+    browser, signs in, and pastes back the transient ``nativeclient``
+    callback URL.
+    """
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    state = secrets.token_urlsafe(24)
+    query = urlencode({
+        "client_id": COPILOT_CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": BROWSER_REDIRECT_URI,
+        "scope": M365_SCOPES,
+        "response_mode": "query",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "prompt": "select_account",
+        "state": state,
+    })
+    return BrowserLoginAttempt(url=f"{AUTHORIZE_URL}?{query}", verifier=verifier, state=state)
+
+
+def parse_callback_url(callback_url: str, expected_state: str | None = None) -> str:
+    """Extract the auth code from a pasted nativeclient callback URL."""
+    params = parse_qs(urlparse(str(callback_url or "").strip()).query)
+    error = _clean_text((params.get("error") or [""])[0])
+    if error:
+        desc = _clean_text((params.get("error_description") or [""])[0]).split(" Trace ID:")[0]
+        raise AuthError(f"Microsoft sign-in failed ({error}{': ' + desc[:240] if desc else ''}).")
+    if expected_state and (params.get("state") or [""])[0] != expected_state:
+        raise AuthError("The pasted callback URL does not match this login attempt (state mismatch). Start 'copilot-tui login --browser' again.")
+    code = _clean_text((params.get("code") or [""])[0])
+    if not code:
+        raise AuthError(
+            "No auth code found in that URL. Paste the full 'nativeclient' request URL "
+            "from DevTools -> Network (Preserve log), not the final wrongplace address."
+        )
+    return code
+
+
+def complete_browser_login(
+    callback_url: str,
+    attempt: BrowserLoginAttempt,
+    profile: str = "personal",
+    *,
+    home: Path | str | None = None,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Exchange a pasted browser callback code for Copilot tokens and store them."""
+    if profile not in PROFILES:
+        raise AuthError("Account profile must be 'work' or 'personal'.")
+    code = parse_callback_url(callback_url, attempt.state)
+    s = session or requests.Session()
+    try:
+        status, body = _post_json(s, TOKEN_URL, {
+            "client_id": COPILOT_CLIENT_ID,
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": BROWSER_REDIRECT_URI,
+            "code_verifier": attempt.verifier,
+            "scope": M365_SCOPES,
+        })
+    except requests.RequestException as exc:
+        raise AuthError(f"Could not reach Microsoft sign-in ({type(exc).__name__}). Check the network and retry.") from exc
+    access_token = str(body.get("access_token") or "")
+    if status != 200 or not access_token:
+        raise AuthError(_oauth_error(body, "Copilot token exchange was refused"))
+    refresh_token = str(body.get("refresh_token") or "")
+    if not refresh_token:
+        raise AuthError(
+            "Microsoft approved the sign-in but did not return a refresh token "
+            f"(granted scopes: {_clean_text(body.get('scope') or '')}). Without one the session cannot be renewed."
+        )
+    access_claims = decode_jwt_unverified(access_token)
+    id_claims = decode_jwt_unverified(str(body.get("id_token") or ""))
+    merged = _dedupe_claims(id_claims, access_claims)
+    actual_profile = detect_profile(access_claims or merged, profile)
+    expires_in = int(body.get("expires_in") or 3600)
+    record = {
+        "version": 1,
+        "profile": actual_profile,
+        "requested_profile": profile,
+        "bootstrap": "browser-pkce",
+        "account": account_from_claims(merged),
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at": int(access_claims.get("exp") or (time.time() + expires_in)),
         "saved_at": int(time.time()),
     }
     save_tokens(record, home)
