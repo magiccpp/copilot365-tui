@@ -63,7 +63,8 @@ Screen {
 """
 
 HELP_TEXT = (
-    "Commands: /new starts a fresh temporary chat; /status shows the signed-in account, "
+    "Commands: /new starts a fresh temporary chat; /history shows the prompts and replies in this chat; "
+    "/status shows the signed-in account, "
     "session expiry, and current chat id; /copy copies the last Copilot reply to the clipboard "
     "(OSC 52, works over SSH when the terminal allows it); /help shows this help; "
     "/quit or /exit leaves. "
@@ -140,7 +141,7 @@ class CopilotTuiApp(App[None]):
             f"{who}  \n{self._tier_label()}\n\n"
             "Type a message below and press **Enter** to send (**Shift+Enter** for a new line).  \n"
             "This TUI uses temporary Copilot chats (`disableMemory`) so prompts do not appear in your recent chat history.\n\n"
-            "`/help` shows commands.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
+            "`/help` shows commands.  `/history` lists this chat's turns.  `/new` starts a new chat.  `/status` shows session details.  `/quit` exits."
         )
 
     def compose(self) -> ComposeResult:
@@ -239,6 +240,25 @@ class CopilotTuiApp(App[None]):
             return
         if command == "help":
             self._add_system(HELP_TEXT)
+            await self._refresh_transcript(force=True)
+            return
+        if command == "history":
+            if not self.turns:
+                self._add_system("No history yet in this chat — ask Copilot something first.")
+            else:
+                lines = [f"History — {len(self.turns)} turn{'s' if len(self.turns) != 1 else ''} in this chat:"]
+                for index, turn in enumerate(self.turns, start=1):
+                    user = " ".join(str(turn.get("user") or "").split())
+                    answer = " ".join(str(turn.get("answer") or "").split())
+                    if len(user) > 160:
+                        user = user[:157] + "…"
+                    if len(answer) > 240:
+                        answer = answer[:237] + "…"
+                    lines.append(f"{index}. You: {user or '(empty prompt)'}")
+                    lines.append(f"   Copilot: {answer or '(no reply yet)'}")
+                    if turn.get("status"):
+                        lines.append(f"   Status: {turn['status']}")
+                self._add_system("  \n".join(lines))
             await self._refresh_transcript(force=True)
             return
         if command == "status":

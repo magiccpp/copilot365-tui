@@ -146,6 +146,7 @@ TUI keys and commands:
 - Ctrl+N — start a new temporary conversation
 - Ctrl+Q — quit
 - `/new` — clear current conversation and start fresh
+- `/history` — list the prompts and replies in the current chat (numbered, truncated previews)
 - `/status` — account, mode, token expiry, current conversation id
 - `/copy` — copy the last Copilot reply to the clipboard (OSC 52)
 - `/help` — commands
